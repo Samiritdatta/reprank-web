@@ -1,10 +1,12 @@
-// RepRank app: screens, game state, camera workouts, steps and leaderboard sync.
+// XPedition app: screens, game state, camera workouts, steps and leaderboard sync.
 // Version 2 adds the game layer (game.js): class, stats, skills, battles, dungeons, chests, gear, quests and the
 // world map. XP still comes only from real exercise; the game layer gives coins, looks and streak shields.
 import * as R from './rules.js';
 import * as G from './game.js';
 import { avatarSvg, itemArt } from './avatar.js';
-import { loadState, saveState, getDay, clearState, uuid } from './store.js';
+import { monsterSvg } from './monsters.js';
+import { helpTopics } from './help.js';
+import { loadState, saveState, getDay, clearState, uuid, defaultState } from './store.js';
 import { api, serverConfig } from './api.js';
 import { native } from './native.js';
 import { readNewSteps, stepsSupported } from './steps.js';
@@ -14,7 +16,7 @@ import { icons, logo } from './icons.js';
 import { analyzeTrack, validateRun, runXp, formatDuration, formatPace, formatKm } from './run.js';
 import { webRun } from './webrun.js';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '3.0.0';
 const COLORS = ['#7c5cff', '#22d3ee', '#34d399', '#f59e0b', '#f43f5e', '#e879f9'];
 const NAME_RE = /^[A-Za-z0-9 _.-]{2,20}$/;
 const MANUAL_TYPES = [
@@ -303,15 +305,17 @@ function settleGame({ quiet = false } = {}) {
   const shields = G.applyShields(g, realQuestDays(), today());
   updateBestStreak();
   const lv = G.grantLevelRewards(g, level());
+  const miles = G.collectMilestones(state);
   const c = G.context(state, level(), today(), Math.max(state.bestStreak, currentStreak().streak));
   const fresh = G.checkAchievements(c);
   persist();
   if (!quiet) {
     if (shields.length) toast(`A streak shield saved your streak (${shields.length} used)`, 'good');
     if (lv.length) toast(`Level rewards: +${fmt(lv.reduce((t, r) => t + r.coins, 0))} coins and ${lv.length === 1 ? 'a chest' : `${lv.length} chests`}`, 'gold');
+    if (miles.length) toast(`Map reward: ${miles[miles.length - 1].km} km reached. +${fmt(miles.reduce((t, m) => t + m.coins, 0))} coins${miles.some((m) => m.chest) ? ' and a chest' : ''}`, 'gold');
     fresh.slice(-2).forEach((a) => toast(`Achievement unlocked: ${a.name}. +${G.ACH_COINS[a.rarity]} coins`, 'gold'));
   }
-  return { shields, lv, fresh };
+  return { shields, lv, fresh, miles };
 }
 
 // Counts for the little red dots: things waiting to be claimed or spent.
@@ -444,7 +448,7 @@ const TABS = [
   { id: 'board', label: 'Ranks', icon: icons.board },
 ];
 // Screens that belong to the Hero tab (also where the Android back button returns to).
-const HERO_SCREENS = ['profile', 'settings', 'history', 'log', 'rules', 'class', 'skills', 'gear', 'achievements', 'trials'];
+const HERO_SCREENS = ['profile', 'settings', 'history', 'log', 'rules', 'help', 'class', 'skills', 'gear', 'achievements', 'trials'];
 
 function tabFor(name) {
   if (HERO_SCREENS.includes(name) || name === 'hero') return 'hero';
@@ -482,7 +486,7 @@ function render() {
   if (name !== 'chest') ui.lastLoot = null;
   const view = {
     home: renderHub, train: renderTrain, workout: renderWorkout, board: renderBoard, profile: renderHero, hero: renderHero,
-    settings: renderSettings, history: renderHistory, log: renderLog, rules: renderRules, run: renderRun,
+    settings: renderSettings, history: renderHistory, log: renderLog, rules: () => renderHelp('xp'), help: renderHelp, run: renderRun,
     quests: renderQuests, dungeons: renderDungeons, dungeon: renderDungeonBrief, class: renderClass, skills: renderSkills,
     gear: renderGear, shop: renderShop, chest: renderChest, achievements: renderAchievements, map: renderMap,
     trials: renderTrials, social: renderSocial,
@@ -499,11 +503,12 @@ function renderOnboarding() {
     screen.innerHTML = `
       <section class="onboard">
         <div class="onboard-logo">${logo(88)}</div>
-        <h1 class="big-title">RepRank</h1>
-        <p class="lead">Train for real. Level up for real.</p>
+        <h1 class="big-title">XPedition</h1>
+        <p class="lead">Fitness RPG · train for real, level up for real.</p>
         <ul class="feature-list">
           <li>${icons.train}<span>Your phone camera counts your reps. Video never leaves your phone.</span></li>
-          <li>${icons.steps}<span>Your phone counts your steps.</span></li>
+          <li>${icons.sword}<span>Every rep hits a monster. Clear dungeons, open chests and gear up your hero.</span></li>
+          <li>${icons.map}<span>Runs and walks move you across a world map on a year-long journey.</span></li>
           <li>${icons.board}<span>Every checked rep earns XP and moves you up the leaderboard.</span></li>
         </ul>
         <button class="btn btn-primary btn-block" data-action="onboard-next">Get started</button>
@@ -530,7 +535,7 @@ function renderOnboarding() {
         <h1>Your privacy</h1>
         <ul class="feature-list">
           <li>${icons.train}<span>Camera video is processed on your phone and never uploaded or saved. Only rep counts are kept.</span></li>
-          <li>${icons.steps}<span>${canSteps ? 'RepRank reads your step count only, nothing else.' : 'Step counting works in the Android app on phones with a step sensor.'}</span></li>
+          <li>${icons.steps}<span>${canSteps ? 'XPedition reads your step count only, nothing else.' : 'Step counting works in the Android app on phones with a step sensor.'}</span></li>
           <li>${icons.board}<span>The leaderboard shows your display name, colour, level and rank only.</span></li>
         </ul>
         ${canSteps ? '<button class="btn btn-secondary btn-block" data-action="onboard-steps">Allow step counting</button>' : ''}
@@ -568,6 +573,7 @@ function finishOnboarding() {
     return;
   }
   state.profile = { name: ui.draftName, color: ui.draftColor, createdAt: Date.now() };
+  state.settings.seen3 = true;
   G.setClass(state.game, ui.onboardClass);
   state.game.welcomed = true;
   state.game.levelRewarded = level();
@@ -593,10 +599,10 @@ function stepsCard(d) {
   if (native.stepPermission() !== 'granted') {
     return `<section class="card steps-card"><div class="row">${icons.steps}<div class="grow"><b>Count your steps</b><div class="small muted">Earn 1 XP per 100 steps, up to ${R.STEP_RULE.cap} XP a day.</div></div></div><button class="btn btn-secondary btn-block" data-action="steps-permission">Allow step counting</button></section>`;
   }
-  return `<section class="card steps-card"><div class="row-between"><div class="row">${icons.steps}<div><b>${fmt(d.steps)} steps today</b><div class="small muted">${d.byKind.steps} / ${R.STEP_RULE.cap} XP from steps</div></div></div></div>${bar(d.byKind.steps / R.STEP_RULE.cap, 'gold')}<div class="tiny muted">Steps are counted while RepRank is open. Open the app at least once a day.</div></section>`;
+  return `<section class="card steps-card"><div class="row-between"><div class="row">${icons.steps}<div><b>${fmt(d.steps)} steps today</b><div class="small muted">${d.byKind.steps} / ${R.STEP_RULE.cap} XP from steps</div></div></div></div>${bar(d.byKind.steps / R.STEP_RULE.cap, 'gold')}<div class="tiny muted">Steps are counted while XPedition is open. Open the app at least once a day.</div></section>`;
 }
 
-// iPhone Safari: RepRank runs as a web app; suggest adding it to the Home Screen.
+// iPhone Safari: XPedition runs as a web app; suggest adding it to the Home Screen.
 function iosInstallTip() {
   const ua = navigator.userAgent || '';
   const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -610,7 +616,7 @@ function iosInstallTip() {
   } else {
     how = 'In Safari, tap the Share button (on newer iPhones it is under the ... button), then Add to Home Screen.';
   }
-  return `<section class="card notice"><p><b>Add RepRank to your Home Screen.</b> ${how} It then opens full screen like an app.</p><button class="btn btn-ghost" data-action="dismiss-ios-tip">OK</button></section>`;
+  return `<section class="card notice"><p><b>Add XPedition to your Home Screen.</b> ${how} It then opens full screen like an app.</p><button class="btn btn-ghost" data-action="dismiss-ios-tip">OK</button></section>`;
 }
 
 // ---------- hub ----------
@@ -677,7 +683,7 @@ function renderHub() {
   const tile = (route, icon, label, dot = 0, extra = '') => `<button class="menu-tile ${extra}" data-action="go" data-arg="${route}">${icon}<span>${label}</span>${dot ? `<i class="dot">${dot}</i>` : ''}</button>`;
   const needed = new Set(q.tasks.filter((t) => t.done < t.target).map((t) => t.id));
   screen.innerHTML = `
-    <header class="topbar"><div class="brand">${logo(24)}<span>RepRank</span></div><div id="sync-pill">${syncPill()}</div></header>
+    <header class="topbar"><div class="brand">${logo(24)}<span>XPedition</span></div><div id="sync-pill">${syncPill()}</div></header>
     ${note}${flagged}${iosInstallTip()}
     ${runOn ? `<section class="card notice run-banner"><div class="row-between"><div class="row">${icons.run}<b>Run in progress</b></div><button class="btn btn-primary btn-small" data-action="go" data-arg="run">Open</button></div></section>` : ''}
     <section class="hud hero">
@@ -702,7 +708,7 @@ function renderHub() {
     </section>
     ${ch ? `<button class="card feature gold" data-action="go" data-arg="quests"><span class="feature-ic">${icons.scroll}</span><span class="grow"><span class="chapter-no">Story · chapter ${chNo}${ch.complete ? ' · reward ready' : ''}</span><h3>${esc(ch.name)}</h3>${bar(ch.done / ch.stepsList.length, 'gold thin')}<span class="tiny muted">${ch.done} of ${ch.stepsList.length} steps done</span></span></button>` : ''}
     <button class="card feature red" data-action="go" data-arg="dungeon/${dg.id}">
-      <span class="feature-ic">${icons.skull}</span>
+      <span class="dg-mon">${dg.kind === 'run' ? `<span class="dg-ic" style="color:${dg.color}">${icons.run}</span>` : monsterSvg({ family: dg.family, color: dg.color, boss: true, size: 54 })}</span>
       <span class="grow"><span class="hd" style="color:#fb7185;font-size:11px">Dungeon · ${keys}/${G.KEYS_PER_DAY} keys</span><h3>${esc(dg.name)}</h3><span class="tiny muted">${esc(G.dungeonGoal(dg))}</span></span>
       <span class="btn btn-red btn-small">Enter</span>
     </button>
@@ -734,10 +740,27 @@ function renderHub() {
       <div class="levelup">
         <div class="lu-burst"></div>
         <div class="sys-head">${icons.info} System update</div>
-        <div class="lu-label" style="font-size:30px">RepRank 2.0</div>
+        <div class="lu-label" style="font-size:30px">XPedition</div>
         <p class="small muted">Your training is now a game. Choose a class, raise your stats, clear dungeons, open chests and collect gear. Your XP, level and history are unchanged, and XP still comes only from real exercise.</p>
         <div class="lu-rewards"><div>${icons.coin}+100 coins</div><div>${icons.chest}Bronze chest</div></div>
         <button class="btn btn-primary btn-block" data-action="welcome-go">${g.classId ? 'Open the hub' : 'Choose your class'}</button>
+      </div>`, 'welcome');
+  } else if (ui.showWhatsNew && !ui.modal) {
+    ui.showWhatsNew = false;
+    openModal(`
+      <div class="levelup">
+        <div class="lu-burst"></div>
+        <div class="sys-head">${icons.info} System update</div>
+        <div class="lu-label" style="font-size:28px">RepRank is now XPedition</div>
+        <ul class="plain-list small" style="text-align:left">
+          <li>Monsters now have real health: stats, skills and your class make you hit harder.</li>
+          <li>Skills have roles: Push for damage, Legs to cut boss healing, Core for critical hits, Cardio for the map.</li>
+          <li>Monster drawings, a new hero avatar and over 60 pieces of gear.</li>
+          <li>30 dungeons, the Endless Tower and a weekly boss. A 1,200 km world map and 12 story chapters: about a year of adventure.</li>
+          <li>A Help section at the end of your profile explains everything.</li>
+        </ul>
+        <p class="tiny muted">Your XP, level, history, coins and gear are kept. Story and map progress follow the new, longer journey.</p>
+        <button class="btn btn-primary btn-block" data-action="modal-close">Let's go</button>
       </div>`, 'welcome');
   } else if (g.questPopupDay !== today() && !d.questDone && !ui.modal) {
     g.questPopupDay = today();
@@ -760,7 +783,7 @@ function renderTrain() {
   const d = getDay(state, today());
   screen.innerHTML = `
     <header class="topbar"><button class="icon-btn" data-action="go" data-arg="home" aria-label="Back">${icons.back}</button><h1>Training grounds</h1><div id="sync-pill">${syncPill()}</div></header>
-    <section class="card tip">${icons.sword}<p>Every set is a battle: each rep hits a monster, and every monster you defeat drops ${G.FREE_KILL_COINS} coins (up to ${G.FREE_KILLS_PER_DAY} a day). Put your phone on the floor about 1.5 to 2 metres away. Any honest rep counts, even a short one.</p></section>
+    <section class="card tip">${icons.sword}<p>Every set is a battle: each rep hits a monster, and every monster you defeat drops ${G.freeKillCoins(level())} coins (up to ${G.FREE_KILLS_PER_DAY} a day). Stats, skills and your class make your hits stronger. Put your phone on the floor about 1.5 to 2 metres away. Any honest rep counts, even a short one.</p></section>
     ${R.EXERCISE_IDS.map((id) => {
       const ex = R.EXERCISES[id];
       const earned = d.byKind[id];
@@ -810,7 +833,7 @@ function renderWorkout(kind) {
     screen.innerHTML = `
       <section class="workout-setup">
         <header class="topbar"><button class="icon-btn" data-action="wk-exit" aria-label="Back">${icons.back}</button><h1>${dg ? esc(dg.name) : ex.name}</h1><span></span></header>
-        ${dg ? `<section class="card red"><div class="feature"><span class="feature-ic" style="color:${dg.color}">${icons.skull}</span><span class="grow"><span class="hd" style="color:#fb7185;font-size:11px">Boss: ${esc(dg.boss)}</span><h3>${esc(G.dungeonGoal(dg))}</h3><span class="tiny muted">The timer starts when the camera first sees you. Starting the camera uses 1 key.</span></span></div></section>` : ''}
+        ${dg ? `<section class="card red"><div class="feature"><span class="dg-mon">${monsterSvg({ family: dg.family, color: dg.color, boss: true, size: 54 })}</span><span class="grow"><span class="hd" style="color:#fb7185;font-size:11px">Boss: ${esc(dg.boss)}</span><h3>${esc(G.dungeonGoal(dg))}</h3><span class="tiny muted">The timer starts when the camera first sees you. Starting the camera uses 1 key.</span></span></div></section>` : ''}
         ${PLACEMENT_SVG}
         <ol class="steps-list">
           <li>Put your phone on the floor, leaning on something, about 1.5 to 2 metres away.</li>
@@ -837,7 +860,7 @@ function renderWorkout(kind) {
   }
   // loading or live
   const b = w.battle;
-  const en = b ? b.enemy : { name: dg ? dg.boss : 'Training Dummy', hp: 1, maxHp: 1 };
+  const en = b ? b.enemy : (dg ? G.bossEnemy(dg) : { ...G.freeEnemy(level()), hp: 1, maxHp: 1 });
   screen.innerHTML = `
     <section class="workout-live battle">
       <div class="wk-stage">
@@ -848,9 +871,13 @@ function renderWorkout(kind) {
           <div class="wk-title glass">${dg ? esc(dg.name) : ex.name}</div>
           <button class="icon-btn glass" data-action="wk-flip" aria-label="Switch camera">${icons.flip}</button>
         </div>
-        <div class="bt-enemy glass">
-          <div class="bt-enemy-row"><span class="bt-enemy-name" id="bt-name">${esc(en.name)}</span><span class="bt-hp" id="bt-hp">${dg ? `0 / ${dg.target} ${kind === 'plank' ? 's' : ''}` : `${fmt(en.hp)} HP`}</span></div>
-          <div class="bar red"><div class="bar-fill" id="bt-hpbar" style="width:${pct(en.hp / en.maxHp)}"></div></div>
+        <div class="bt-enemy glass ${en.boss ? 'is-boss' : ''}">
+          <div class="bt-mon" id="bt-mon">${monsterSvg({ family: en.family, color: en.color, boss: en.boss, size: en.boss ? 74 : 64 })}</div>
+          <div class="bt-enemy-info">
+            <div class="bt-enemy-row"><span class="bt-enemy-name" id="bt-name">${esc(en.name)}</span><span class="bt-lvl" id="bt-lvl">Lv ${en.level || 1}</span></div>
+            <div class="bar red"><div class="bar-fill" id="bt-hpbar" style="width:${pct(en.hp / en.maxHp)}"></div></div>
+            <div class="bt-enemy-row"><span class="bt-hp" id="bt-hp">${fmt(en.hp)} / ${fmt(en.maxHp)}</span><span class="bt-heal" id="bt-heal"></span></div>
+          </div>
         </div>
         <div class="bt-side">
           ${dg ? `<div class="bt-timer glass" id="bt-timer">${formatDuration(dg.limitSec * 1000)}</div>` : ''}
@@ -872,12 +899,29 @@ function renderWorkout(kind) {
 function newBattle(w) {
   const lvl = level();
   const perRep = G.damagePerRep(state, lvl, w.kind);
-  const cls = G.CLASSES[state.game.classId];
-  const critEvery = cls ? cls.critEvery : 10;
-  const enemy = w.dungeon
-    ? { name: w.dungeon.boss, level: lvl, maxHp: perRep * w.dungeon.target, hp: perRep * w.dungeon.target }
-    : G.freeEnemy(lvl, w.kind, perRep, 0);
-  return new G.Battle({ kind: w.kind, perRep, enemy, critEvery });
+  const p = G.proficiency(state, lvl);
+  w.monsterN = 0;
+  w.monsterSeed = Date.now() % 100000;
+  const enemy = w.dungeon ? G.bossEnemy(w.dungeon) : G.freeEnemy(lvl, 0, w.monsterSeed);
+  const heal = w.dungeon && w.dungeon.heal ? { type: w.dungeon.heal, factor: p.healFactor } : null;
+  return new G.Battle({ kind: w.kind, perRep, enemy, crit: p.crit, heal });
+}
+
+function setMonster(en) {
+  const box = document.getElementById('bt-mon');
+  if (box) box.innerHTML = monsterSvg({ family: en.family, color: en.color, boss: en.boss, size: en.boss ? 74 : 64 });
+  setText('bt-name', en.name);
+  setText('bt-lvl', `Lv ${en.level || 1}`);
+}
+
+function monsterFx(cls, ms = 380) {
+  const box = document.getElementById('bt-mon');
+  if (!box) return;
+  box.classList.remove(cls);
+  void box.offsetWidth; // restart the animation
+  box.classList.add(cls);
+  clearTimeout(box[`_${cls}`]);
+  box[`_${cls}`] = setTimeout(() => box.classList.remove(cls), ms);
 }
 
 function popDamage(text, kind) {
@@ -894,12 +938,23 @@ function popDamage(text, kind) {
 
 function showHits(w, hits) {
   for (const h of hits) {
-    popDamage(h.kind === 'power' ? `POWER ${h.dmg}` : h.kind === 'crit' ? `CRIT ${h.dmg}` : String(h.dmg), h.kind);
-    if (h.defeated && !w.dungeon) {
-      popDamage('DEFEATED', 'kill');
+    popDamage(h.kind === 'power' ? `POWER ${fmt(h.dmg)}` : h.kind === 'crit' ? `CRIT ${fmt(h.dmg)}` : fmt(h.dmg), h.kind);
+    monsterFx('mon-hit');
+    if (h.defeated) {
+      popDamage(w.dungeon ? 'BOSS DEFEATED' : 'DEFEATED', 'kill');
       vibrate(80);
       beep(1200, 120);
-      w.battle.respawn(G.freeEnemy(level(), w.kind, w.battle.perRep, w.battle.kills));
+      monsterFx('mon-dead', 900);
+      if (!w.dungeon) {
+        w.monsterN++;
+        const next = G.freeEnemy(level(), w.monsterN, w.monsterSeed);
+        setTimeout(() => {
+          if (!workout || workout !== w || !w.battle) return;
+          w.battle.respawn(next);
+          setMonster(next);
+          updateBattleHud(w, 0);
+        }, 700);
+      }
     }
   }
 }
@@ -908,20 +963,15 @@ function updateBattleHud(w, amount) {
   const b = w.battle;
   if (!b) return;
   const dg = w.dungeon;
+  setText('bt-hp', `${fmt(b.enemy.hp)} / ${fmt(b.enemy.maxHp)}`);
+  const hpb = document.getElementById('bt-hpbar');
+  if (hpb) hpb.style.width = pct(b.enemy.hp / b.enemy.maxHp);
   if (dg) {
-    const frac = Math.max(0, 1 - amount / dg.target);
-    setText('bt-hp', `${Math.min(amount, dg.target)} / ${dg.target}${w.kind === 'plank' ? ' s' : ''}`);
-    const hpb = document.getElementById('bt-hpbar');
-    if (hpb) hpb.style.width = pct(frac);
     const left = w.dgStart == null ? dg.limitSec * 1000 : Math.max(0, dg.limitSec * 1000 - (performance.now() - w.dgStart));
     setText('bt-timer', formatDuration(left));
     const t = document.getElementById('bt-timer');
     if (t) t.classList.toggle('low', left < 20000);
   } else {
-    setText('bt-name', b.enemy.name);
-    setText('bt-hp', `${fmt(b.enemy.hp)} HP`);
-    const hpb = document.getElementById('bt-hpbar');
-    if (hpb) hpb.style.width = pct(b.enemy.hp / b.enemy.maxHp);
     setText('wk-kills', `${b.kills} defeated`);
   }
   setText('bt-combo', String(b.combo));
@@ -934,7 +984,7 @@ function updateBattleHud(w, amount) {
 function cameraErrorText(e) {
   const name = e && e.name;
   if (name === 'NoKeys') return 'No dungeon keys left today. Keys refill at midnight.';
-  if (name === 'NotAllowedError' || name === 'SecurityError') return 'RepRank needs the camera to count your reps. Allow camera access and try again.';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'XPedition needs the camera to count your reps. Allow camera access and try again.';
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No camera was found on this device.';
   if (name === 'NotReadableError') return 'The camera is being used by another app. Close it and try again.';
   return 'The body tracker could not start. Check your internet connection the first time you use it, then try again.';
@@ -1021,10 +1071,20 @@ function loop() {
     } else if (snap.event === 'rep') {
       showHits(w, [w.battle.hit(now)]);
     }
+    if (w.dungeon && w.dgStart != null) {
+      const healed = w.battle.update(now);
+      if (healed > 0) {
+        monsterFx('mon-heal', 700);
+        popDamage(`+${fmt(healed)}`, 'heal');
+        setText('bt-heal', 'Healing!');
+        clearTimeout(w.healTxt);
+        w.healTxt = setTimeout(() => setText('bt-heal', ''), 1500);
+      }
+    }
     updateBattleHud(w, snap.amount);
     if (w.dungeon) {
-      if (snap.amount >= w.dungeon.target) { finishWorkout(); return; }
-      if (w.dgStart != null && now - w.dgStart > w.dungeon.limitSec * 1000) { finishWorkout(); return; }
+      if (w.battle.enemy.hp <= 0) { if (!w.bossDownAt) w.bossDownAt = now; if (now - w.bossDownAt > 900) { finishWorkout(); return; } }
+      else if (w.dgStart != null && now - w.dgStart > w.dungeon.limitSec * 1000) { finishWorkout(); return; }
     }
   }
   const elapsed = Math.floor((now - w.liveStart) / 1000);
@@ -1104,18 +1164,18 @@ function battleOutcome(w, res, s) {
   g.records.maxCombo = Math.max(g.records.maxCombo || 0, b.maxCombo);
   const out = { maxCombo: b.maxCombo, damage: b.damage, kills: b.kills, coins: 0, counted };
   if (w.dungeon) {
-    const elapsed = w.dgStart == null ? s.durationMs : performance.now() - w.dgStart;
-    out.dungeon = w.dungeon;
+    const d = w.dungeon;
+    const elapsed = w.bossDownAt && w.dgStart != null ? w.bossDownAt - w.dgStart : (w.dgStart == null ? s.durationMs : performance.now() - w.dgStart);
+    out.dungeon = d;
     out.elapsedMs = elapsed;
-    out.won = counted && G.dungeonWon(w.dungeon, s.amount, elapsed);
+    out.hpLeft = b.enemy.hp;
+    out.won = counted && G.dungeonWon(d, b.enemy.hp, elapsed);
     if (out.won) {
-      const r = G.recordClear(g, w.dungeon, elapsed);
-      out.coins = r.coins;
-      out.chest = r.chest;
-      out.first = r.first;
+      const r = d.tower ? G.recordTowerClear(g, d.floor) : d.weekly ? G.recordWeeklyClear(g, d) : G.recordClear(g, d, elapsed);
+      if (r) { out.coins = r.coins; out.chest = r.chest; out.first = r.first; }
     }
   } else if (counted) {
-    out.coins = G.freeKillCoins(g, today(), b.kills);
+    out.coins = G.payKills(g, today(), b.kills, level());
   }
   persist();
   return out;
@@ -1141,7 +1201,7 @@ function renderWorkoutResult() {
       <section class="workout-result">
         <div class="result-icon">${exerciseIcon(w.kind)}</div>
         <h1>No ${ex.unit} counted</h1>
-        <p class="muted">${w.kind === 'plank' ? 'Make sure your shoulders and arms are in view and hold the plank.' : `Make sure ${w.kind === 'squat' ? 'your whole body is' : 'your shoulders are'} in view, and move up and down clearly.`} The lines on your body stay coloured while RepRank can follow you, and turn grey when it cannot.</p>
+        <p class="muted">${w.kind === 'plank' ? 'Make sure your shoulders and arms are in view and hold the plank.' : `Make sure ${w.kind === 'squat' ? 'your whole body is' : 'your shoulders are'} in view, and move up and down clearly.`} The lines on your body stay coloured while XPedition can follow you, and turn grey when it cannot.</p>
         <button class="btn btn-primary btn-block" data-action="wk-camera">Try again</button>
         <button class="btn btn-ghost btn-block" data-action="wk-exit">Done</button>
       </section>`;
@@ -1156,10 +1216,10 @@ function renderWorkoutResult() {
   let banner = '';
   let loot = '';
   if (dg) {
-    banner = bt.won ? '<div class="result-banner win">Dungeon cleared</div>' : '<div class="result-banner lose">Defeated</div>';
+    banner = bt.won ? `<div class="result-banner win">${dg.tower ? `Floor ${dg.floor} cleared` : dg.weekly ? 'Weekly boss down' : 'Dungeon cleared'}</div>` : '<div class="result-banner lose">Defeated</div>';
     loot = bt.won
       ? `<div class="loot-line">${rewardChips({ coins: bt.coins, chest: bt.chest })}${bt.first ? '<span class="chip chip-cyan">First clear</span>' : ''}</div>`
-      : `<p class="small muted">${bt.counted ? `You needed ${dg.target}${w.kind === 'plank' ? ' seconds' : ''} in ${formatDuration(dg.limitSec * 1000)}.` : 'This set did not count, so the dungeon was not cleared.'} Your XP still counts. Try again with another key.</p>`;
+      : `<p class="small muted">${bt.counted ? `${esc(dg.boss)} had ${fmt(bt.hpLeft)} health left when the time ran out.` : 'This set did not count, so the dungeon was not cleared.'} Your XP still counts. Try again with another key.</p>`;
   } else if (bt) {
     banner = '<div class="result-banner win" style="font-size:26px">Battle over</div>';
     loot = `<div class="loot-line">${bt.kills ? `<span class="chip chip-red">${icons.skull}${bt.kills} defeated</span>` : ''}${bt.coins ? rewardChips({ coins: bt.coins }) : ''}<span class="chip chip-gold">${icons.bolt}Best combo ${bt.maxCombo}</span></div>${bt.kills && !bt.coins && bt.counted ? '<p class="tiny muted">Today\'s coins from monsters are used up. Dungeons and quests still pay.</p>' : ''}`;
@@ -1176,7 +1236,7 @@ function renderWorkoutResult() {
         <div><span class="muted small">Today</span><b>${d.xp} / ${R.DAILY_XP_CAP} XP</b></div>
         <div><span class="muted small">Level</span><b>${level()}</b></div>
       </div>
-      ${dg ? `${bt.won && state.game.pending.length ? '<button class="btn btn-gold btn-block" data-action="go" data-arg="chest">Open chest</button>' : ''}<button class="btn btn-primary btn-block" data-action="go" data-arg="dungeons">Back to dungeons</button>` : '<button class="btn btn-primary btn-block" data-action="wk-camera">Another set</button>'}
+      ${dg ? `${bt.won && state.game.pending.length ? '<button class="btn btn-gold btn-block" data-action="go" data-arg="chest">Open chest</button>' : ''}${dg.tower && bt.won && G.keysLeft(state.game, today()) > 0 ? '<button class="btn btn-red btn-block" data-action="go" data-arg="dungeon/tower">Next floor</button>' : ''}<button class="btn btn-primary btn-block" data-action="go" data-arg="dungeons">Back to dungeons</button>` : '<button class="btn btn-primary btn-block" data-action="wk-camera">Another set</button>'}
       <button class="btn btn-ghost btn-block" data-action="wk-exit">Done</button>
     </section>`;
 }
@@ -1360,7 +1420,7 @@ async function startRunFlow() {
   if (native.runPermission() !== 'granted') {
     const res = await native.requestRunPermission();
     if (res !== 'granted') {
-      openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">RepRank needs your location to measure runs and walks. Allow location for RepRank in Android settings.</p><button class="btn btn-primary btn-block" data-action="app-settings">Open app settings</button><button class="btn btn-ghost btn-block" data-action="modal-close">Not now</button></div>`);
+      openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">XPedition needs your location to measure runs and walks. Allow location for XPedition in Android settings.</p><button class="btn btn-primary btn-block" data-action="app-settings">Open app settings</button><button class="btn btn-ghost btn-block" data-action="modal-close">Not now</button></div>`);
       return;
     }
   }
@@ -1433,14 +1493,14 @@ function renderWebRun() {
   if (!webRun.supported()) {
     screen.innerHTML = `
       <header class="topbar">${back}<h1>Run or walk</h1><span></span></header>
-      <section class="card notice"><p>This browser cannot share your location. Open RepRank in Safari or Chrome to track runs and walks.</p></section>`;
+      <section class="card notice"><p>This browser cannot share your location. Open XPedition in Safari or Chrome to track runs and walks.</p></section>`;
     return;
   }
   if (active) {
     const live = webRun.running();
     screen.innerHTML = `
       <header class="topbar">${back}<h1>Run or walk</h1><span id="run-gps" class="pill ${live ? '' : 'pill-warn'}">${live ? 'Waiting for GPS' : 'Paused'}</span></header>
-      ${live ? '' : `<section class="card notice"><p><b>Tracking is paused.</b> RepRank was closed while you were tracking. Tap Resume to carry on. The time it was closed does not count.</p><button class="btn btn-primary btn-block" data-action="webrun-resume">Resume</button></section>`}
+      ${live ? '' : `<section class="card notice"><p><b>Tracking is paused.</b> XPedition was closed while you were tracking. Tap Resume to carry on. The time it was closed does not count.</p><button class="btn btn-primary btn-block" data-action="webrun-resume">Resume</button></section>`}
       <section class="card run-live">
         <div class="run-mode-row"><span id="run-mode" class="chip chip-gold">Starting</span></div>
         <div class="run-km" id="run-km">0.00</div>
@@ -1454,7 +1514,7 @@ function renderWebRun() {
       ${runDungeonCard(true)}
       <section class="card notice bad" id="run-warn" hidden><p id="run-warn-text"></p></section>
       <section class="card notice" id="run-missed" hidden><p id="run-missed-text"></p></section>
-      <section class="card tip">${icons.shield}<p id="run-keep">Keep RepRank open with the screen on. Tracking pauses if you lock your phone or switch apps.</p></section>
+      <section class="card tip">${icons.shield}<p id="run-keep">Keep XPedition open with the screen on. Tracking pauses if you lock your phone or switch apps.</p></section>
       ${live ? `<button class="btn btn-secondary btn-block" data-action="pocket-on">Pocket mode (dark screen)</button>` : ''}
       <button class="btn btn-primary btn-block" data-action="run-finish">Finish</button>`;
     pollWebRun();
@@ -1469,9 +1529,9 @@ function renderWebRun() {
       <ul class="plain-list small" style="margin-top:10px">
         <li>Running (faster than ${R.RUN_RULE.runMinKmh} km/h on average) earns 10 XP per km. Walking earns 5 XP per km.</li>
         <li>Up to ${R.RUN_RULE.cap} XP a day from runs and walks. Today: ${d.byKind.run} XP.</li>
-        <li>Keep RepRank open with the screen on while you go. Pocket mode darkens the screen so you can carry the phone in a pocket or armband.</li>
+        <li>Keep XPedition open with the screen on while you go. Pocket mode darkens the screen so you can carry the phone in a pocket or armband.</li>
         <li>If you lock your phone or switch to another app, tracking pauses and that part does not count.</li>
-        <li>RepRank asks for Location and Motion. Motion counts your steps, so cycling, car, bus or train earns nothing.</li>
+        <li>XPedition asks for Location and Motion. Motion counts your steps, so cycling, car, bus or train earns nothing.</li>
         <li>Your route stays on your phone. Only distance, time and steps are sent to the leaderboard.</li>
       </ul>
     </section>
@@ -1498,7 +1558,7 @@ function pollWebRun() {
   if (el) { el.textContent = g.text; el.className = `pill ${g.cls === 'ok' ? 'pill-good' : g.cls === 'warn' ? 'pill-warn' : ''}`; }
 
   let warn = '';
-  if (d.gpsDenied) warn = 'Location is blocked, so distance cannot be measured. Allow location for this site, then reload RepRank.';
+  if (d.gpsDenied) warn = 'Location is blocked, so distance cannot be measured. Allow location for this site, then reload XPedition.';
   else if (live && d.motion !== 'granted') warn = 'Motion is off, so your steps cannot be checked and this will earn no XP.';
   else if (live && !d.motionLive && Date.now() - d.startedAt > 8000) warn = 'No motion readings from your phone, so steps cannot be checked yet.';
   const w = document.getElementById('run-warn');
@@ -1512,7 +1572,7 @@ function pollWebRun() {
   }
   if (live) {
     setText('run-keep', d.wake === 'on'
-      ? 'The screen stays on while you track. Keep RepRank open: tracking pauses if you lock your phone or switch apps.'
+      ? 'The screen stays on while you track. Keep XPedition open: tracking pauses if you lock your phone or switch apps.'
       : 'Your phone may lock the screen by itself, which pauses tracking. In Settings, Display and Brightness, set Auto-Lock to Never while you run.');
   }
   setText('pk-km', km);
@@ -1526,13 +1586,13 @@ async function startWebRunFlow() {
   const motion = await webRun.requestMotion();
   const loc = await webRun.requestLocation();
   if (loc === 'denied') {
-    openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">RepRank needs your location to measure runs and walks. On iPhone: Settings, Privacy and Security, Location Services. Turn it on, and set Safari Websites (or Chrome) to While Using the App. Then reload RepRank and tap Allow.</p><button class="btn btn-primary btn-block" data-action="modal-close">OK</button></div>`);
+    openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">XPedition needs your location to measure runs and walks. On iPhone: Settings, Privacy and Security, Location Services. Turn it on, and set Safari Websites (or Chrome) to While Using the App. Then reload XPedition and tap Allow.</p><button class="btn btn-primary btn-block" data-action="modal-close">OK</button></div>`);
     return;
   }
   if (loc === 'unavailable') { toast('Could not get your location. Check that Location Services is on.', 'bad'); return; }
   if (motion !== 'granted') {
     ui.webRunMotion = motion;
-    openModal(`<div class="confirm"><h2>Motion is off</h2><p class="muted small">RepRank uses Motion to count your steps. That is how it tells running from cycling or riding in a vehicle. Without it, this run is saved to your history but earns no XP.</p><p class="muted small">To allow it, reload RepRank and tap Allow when asked. If you are not asked, clear this website's data in your browser settings and try again.</p><button class="btn btn-primary btn-block" data-action="webrun-start-anyway">Start without XP</button><button class="btn btn-ghost btn-block" data-action="modal-close">Cancel</button></div>`);
+    openModal(`<div class="confirm"><h2>Motion is off</h2><p class="muted small">XPedition uses Motion to count your steps. That is how it tells running from cycling or riding in a vehicle. Without it, this run is saved to your history but earns no XP.</p><p class="muted small">To allow it, reload XPedition and tap Allow when asked. If you are not asked, clear this website's data in your browser settings and try again.</p><button class="btn btn-primary btn-block" data-action="webrun-start-anyway">Start without XP</button><button class="btn btn-ghost btn-block" data-action="modal-close">Cancel</button></div>`);
     return;
   }
   beginWebRun(motion);
@@ -1637,7 +1697,7 @@ function renderBoard() {
   let body = '';
   if (!cfg.configured) {
     body = `
-      <section class="card notice"><p><b>The online leaderboard is not connected yet.</b> Your XP and level are saved on this phone. Once this app is connected to a RepRank server, you will see everyone here.</p></section>
+      <section class="card notice"><p><b>The online leaderboard is not connected yet.</b> Your XP and level are saved on this phone. Once this app is connected to a XPedition server, you will see everyone here.</p></section>
       <div class="lb-list">${boardRow({ rank: 1, name: state.profile.name, color: state.profile.color, level: level(), xp: state.totals.xp, is_me: true }, 'global', -1)}</div>`;
   } else {
     const status = ui.boardStatus[board];
@@ -1744,6 +1804,7 @@ function renderHero() {
   const al = alerts();
   const recent = state.activities.slice(-5).reverse();
   const maxStat = Math.max(30, ...Object.values(st.total));
+  const prof = G.proficiency(state, lvl);
   const achDone = Object.keys(g.achievements).length;
   const link = (route, icon, label, right = '') => `<button class="link-row" data-action="go" data-arg="${route}">${icon}<span class="grow">${label}</span>${right}${icons.back.replace('class="ico"', 'class="ico go"')}</button>`;
   screen.innerHTML = `
@@ -1766,6 +1827,17 @@ function renderHero() {
         <button class="plus" data-action="alloc" data-arg="${s.id}" ${st.unspent ? '' : 'disabled'} aria-label="Add a point to ${s.name}">+</button>
       </div>`).join('')}
       <p class="tiny muted" style="margin:8px 0 0">Stats make your hits stronger in battles and dungeons. They never change your XP.</p>
+    </section>
+    <section class="card">
+      <div class="row-between"><h2 style="margin:0">Battle strength</h2><span class="tiny muted">Class, stats and skills</span></div>
+      <div class="prof-grid">
+        <div><span>Push-up hit</span><b>${fmt(G.damagePerRep(state, lvl, 'pushup'))}</b></div>
+        <div><span>Squat hit</span><b>${fmt(G.damagePerRep(state, lvl, 'squat'))}</b></div>
+        <div><span>Damage bonus</span><b>+${Math.round(prof.damage * 100)}%</b></div>
+        <div><span>Critical hits</span><b>${Math.round(prof.crit * 100)}%</b></div>
+        <div><span>Boss healing</span><b>−${Math.round(prof.healCut * 100)}%</b></div>
+        <div><span>Map distance</span><b>+${Math.round((G.mapDistanceFactor(state) - 1) * 100)}%</b></div>
+      </div>
     </section>
     <section class="card">
       <div class="row-between"><h2 style="margin:0">Gear</h2><a href="#/gear" class="tiny">Inventory (${g.items.length})</a></div>
@@ -1795,7 +1867,7 @@ function renderHero() {
       ${recent.length ? recent.map(activityRow).join('') : '<p class="muted small">No activity yet. Start with a quick set from the hub.</p>'}
     </section>
     <button class="btn btn-ghost btn-block" data-action="go" data-arg="log">${icons.plus} Add a workout to history (no XP)</button>
-    <button class="btn btn-ghost btn-block" data-action="go" data-arg="rules">How XP and the game work</button>`;
+    ${helpCard()}`;
 }
 
 function openTitlePicker() {
@@ -1835,52 +1907,42 @@ function renderLog() {
   sync();
 }
 
-function renderRules() {
+
+// help
+function renderHelp(arg) {
+  const topics = helpTopics();
+  const [tid, sid] = String(arg || '').split('.');
+  const topic = topics.find((t) => t.id === tid);
+  if (!topic) {
+    screen.innerHTML = `
+      ${backBar('Help', 'hero')}
+      <p class="small muted">Everything about XPedition, explained. Pick a topic.</p>
+      <div class="help-grid">${topics.map((t) => `<button class="help-tile" data-action="go" data-arg="help/${t.id}">${icons[t.icon] || icons.info}<b>${esc(t.title)}</b><span>${esc(t.intro)}</span></button>`).join('')}</div>`;
+    return;
+  }
+  const sub = topic.subs.find((s) => s.id === sid);
+  if (!sub) {
+    screen.innerHTML = `
+      ${backBar(esc(topic.title), 'help')}
+      <p class="small muted">${esc(topic.intro)}</p>
+      <section class="card">${topic.subs.map((s) => `<button class="link-row" data-action="go" data-arg="help/${topic.id}.${s.id}">${icons.info}<span class="grow">${esc(s.title)}</span>${icons.back.replace('class="ico"', 'class="ico go"')}</button>`).join('')}</section>`;
+    return;
+  }
+  const i = topic.subs.indexOf(sub);
+  const next = topic.subs[i + 1];
   screen.innerHTML = `
-    <header class="topbar"><button class="icon-btn" data-action="back" aria-label="Back">${icons.back}</button><h1>How it works</h1><span></span></header>
-    <section class="card">
-      <h2>Earning XP</h2>
-      <table class="table">
-        <tr><th>Activity</th><th>XP</th><th>Daily limit</th></tr>
-        ${R.EXERCISE_IDS.map((id) => `<tr><td>${R.EXERCISES[id].name}</td><td>${R.EXERCISES[id].xpLabel}</td><td>${R.EXERCISES[id].cap} XP</td></tr>`).join('')}
-        <tr><td>Steps</td><td>1 XP per ${R.STEP_RULE.stepsPerXp} steps</td><td>${R.STEP_RULE.cap} XP</td></tr>
-        <tr><td>Run (GPS)</td><td>10 XP per km</td><td rowspan="2">${R.RUN_RULE.cap} XP</td></tr>
-        <tr><td>Walk (GPS)</td><td>5 XP per km</td></tr>
-        <tr><td>Daily quest</td><td>${R.QUEST_BONUS_XP} XP bonus</td><td>Once a day</td></tr>
-      </table>
-      <p class="small muted">Total XP is limited to ${R.DAILY_XP_CAP} a day. Only reps the camera checks and steps the phone records earn XP.</p>
-    </section>
-    <section class="card">
-      <h2>Levels and ranks</h2>
-      <p class="small muted">Each level needs 100 XP more than the one before.</p>
-      <table class="table">
-        <tr><th>Rank</th><th>Levels</th><th>Total XP</th></tr>
-        ${R.RANKS.map((rk, i) => `<tr><td style="color:${rk.color}">${rk.name}</td><td>${rk.min}${R.RANKS[i + 1] ? ` to ${R.RANKS[i + 1].min - 1}` : ' and above'}</td><td>${fmt(R.xpForLevel(rk.min))}</td></tr>`).join('')}
-      </table>
-    </section>
-    <section class="card">
-      <h2>The game</h2>
-      <ul class="small plain-list">
-        <li>XP and levels come only from real exercise. Nothing in the game layer gives XP.</li>
-        <li>Coins come from the daily quest (${G.QUEST_COINS}), level ups (50 each), dungeons, monsters you defeat in training (${G.FREE_KILL_COINS} each, up to ${G.FREE_KILLS_PER_DAY} a day), story chapters, weekly and side quests, achievements, the world map and rank trials.</li>
-        <li>Coins buy gear for your avatar and streak shields. Gear changes your look only. There is no real money anywhere in RepRank.</li>
-        <li>Each level gives 3 stat points; every 2 levels give a skill point. Stats and skills make your battle hits stronger.</li>
-        <li>You get ${G.KEYS_PER_DAY} dungeon keys a day. Starting a dungeon uses one. A dungeon is cleared when you reach its goal in time with a set that counts.</li>
-        <li>A streak shield saves your streak on a missed day that your weekly rest day does not cover. It is used by itself.</li>
-        <li>You can change class once every 7 days.</li>
-        <li>Coins, gear and game progress are kept on this phone.</li>
-      </ul>
-    </section>
-    <section class="card">
-      <h2>Fair play</h2>
-      <ul class="small plain-list">
-        <li>A rep counts only when the camera sees the whole movement with good form.</li>
-        <li>Sets faster than a real set can be earn no XP.</li>
-        <li>Runs and walks count only at human speed (under ${R.RUN_RULE.maxKmh} km/h) and when your steps match the distance, so cycling and vehicles earn nothing.</li>
-        <li>The server re-checks every set before it reaches the leaderboard.</li>
-        <li>Accounts with repeated impossible sets, or reported by several players, are hidden from leaderboards until reviewed.</li>
-      </ul>
-    </section>`;
+    ${backBar(esc(sub.title), `help/${topic.id}`)}
+    <section class="card help-page"><div class="hd" style="font-size:11px;margin-bottom:8px">${esc(topic.title)}</div>${sub.html}</section>
+    ${next ? `<button class="btn btn-secondary btn-block" data-action="go" data-arg="help/${topic.id}.${next.id}">Next: ${esc(next.title)}</button>` : ''}
+    <button class="btn btn-ghost btn-block" data-action="go" data-arg="help">All help topics</button>`;
+}
+
+function helpCard() {
+  const topics = helpTopics();
+  return `<section class="card">
+    <div class="row-between"><h2 style="margin:0">Help</h2><a href="#/help" class="tiny">All topics</a></div>
+    <div class="help-chips">${topics.map((t) => `<button class="help-chip" data-action="go" data-arg="help/${t.id}">${icons[t.icon] || icons.info}<span>${esc(t.title)}</span></button>`).join('')}</div>
+  </section>`;
 }
 
 // ---------- game screens ----------
@@ -1900,7 +1962,7 @@ function renderClass() {
   const days = Math.ceil(wait / G.DAY_MS);
   screen.innerHTML = `
     ${backBar('Class', 'hero')}
-    <p class="small muted">Your class gives a bonus in battles and on the world map. Every class earns XP the same way.${g.classId ? ' You can change class once every 7 days.' : ''}</p>
+    <p class="small muted">Your class sets what your hero is best at: damage, critical hits, or cutting boss healing and travelling the map. Every class earns XP the same way.${g.classId ? ' You can change class once every 7 days.' : ''}</p>
     ${wait > 0 ? `<section class="card notice"><p>You can change class again in ${days} ${days === 1 ? 'day' : 'days'}.</p></section>` : ''}
     ${classCards(picked, 'pick-class')}
     ${picked && picked !== g.classId && wait <= 0 ? `<button class="btn btn-primary btn-block" data-action="confirm-class">Become a ${G.CLASSES[picked].name}</button>` : ''}`;
@@ -1911,6 +1973,7 @@ function renderSkills() {
   const lvl = level();
   const g = state.game;
   const br = G.BRANCHES.find((b) => b.id === ui.skillBranch) || G.BRANCHES[0];
+  const cls = G.CLASSES[g.classId];
   const left = G.skillPointsLeft(g, lvl);
   const nodes = G.SKILLS.filter((s) => s.branch === br.id);
   const rows = [0, 1, 2, 3].map((r) => nodes.filter((n) => n.row === r));
@@ -1923,12 +1986,12 @@ function renderSkills() {
     ${backBar('Skill tree', 'hero', `<span class="chip ${left ? 'chip-gold' : ''}">${left} point${left === 1 ? '' : 's'}</span>`)}
     <div class="seg">${G.BRANCHES.map((b) => `<button class="${b.id === br.id ? 'active' : ''}" data-action="skill-branch" data-arg="${b.id}">${b.name}</button>`).join('')}</div>
     <section class="card">
-      <div class="row-between"><h2 style="margin:0;color:${br.color}">${br.name} branch</h2><span class="tiny muted">Each skill: ${br.effect}</span></div>
+      <div class="row-between"><h2 style="margin:0;color:${br.color}">${br.name} branch</h2><span class="tiny muted">Each skill: ${br.effectText}${cls && cls.branches.includes(br.id) ? ' (×1.5 for your class)' : ''}</span></div>
       <div class="tree">
         ${rows.map((row, i) => `${i ? `<div class="tree-link ${linkOn(i - 1) ? 'on' : ''}"></div>` : ''}<div class="tree-row">${row.map(nodeHtml).join('')}</div>`).join('')}
       </div>
     </section>
-    <p class="tiny muted center">You get a skill point every 2 levels. A skill also needs enough lifetime training in its branch. Skills are new moves to try, and they make your battle hits stronger.</p>`;
+    <p class="tiny muted center">You get a skill point every 2 levels. A skill also needs enough lifetime training in its branch. Push raises your damage, Legs cuts boss healing, Core adds critical hits and Cardio stretches your runs on the world map. Skills never change XP.</p>`;
 }
 
 function openSkill(id) {
@@ -1943,7 +2006,8 @@ function openSkill(id) {
     <div class="confirm">
       <div class="sys-head" style="color:${br.color}">${br.name} skill</div>
       <h2 style="justify-content:center;font-size:22px;color:var(--text);letter-spacing:.04em">${esc(s.name)}</h2>
-      <p class="small muted">${esc(s.how)} ${esc(br.effect)}.</p>
+      <p class="small muted">${esc(s.how)}</p>
+      <p class="small">Effect: <b>${esc(br.effectText)}</b>${G.CLASSES[state.game.classId] && G.CLASSES[state.game.classId].branches.includes(br.id) ? ' <span class="gold-text">(×1.5 for your class)</span>' : ''}</p>
       ${st.state === 'unlocked' ? '<span class="chip chip-good">Unlocked</span>' : `
         <div style="width:100%;text-align:left">
           <div class="trial-req ${st.levelOk ? 'done' : ''}">${st.levelOk ? icons.check : icons.lock}<span>Level ${s.level}</span><span class="tiny muted">Lv ${lvl}</span></div>
@@ -2010,6 +2074,31 @@ function renderQuests() {
 }
 
 // dungeons
+function dungeonFor(id) {
+  if (id === 'tower') return G.towerDungeon(G.towerFloor(state.game));
+  if (id === 'weekly') return G.weeklyDungeon(R.weekStartKey(today()), level());
+  return G.dungeonById(id);
+}
+
+function dungeonOpen(d, lvl) {
+  if (d.tower) return lvl >= G.TOWER_LEVEL;
+  if (d.weekly) return lvl >= G.WEEKLY_LEVEL;
+  return G.dungeonUnlocked(d, lvl);
+}
+
+function dungeonNeedLevel(d) {
+  if (d.tower) return G.TOWER_LEVEL;
+  if (d.weekly) return G.WEEKLY_LEVEL;
+  return Math.max(d.level, G.TIERS[d.tier].level);
+}
+
+const KIND_WORDS = { pushup: 'push-ups', squat: 'squats', situp: 'sit-ups', plank: 'seconds of plank' };
+
+function forYou(d) {
+  if (d.kind === 'run') return '';
+  return `About ${G.repsFor(state, level(), d)} ${KIND_WORDS[d.kind]} for you now`;
+}
+
 function renderDungeons() {
   const lvl = level();
   const g = state.game;
@@ -2017,65 +2106,87 @@ function renderDungeons() {
   const keys = G.keysLeft(g, today());
   const list = G.DUNGEONS.filter((d) => d.tier === tier);
   const tierOpen = lvl >= G.TIERS[tier].level;
+  const tower = G.towerDungeon(G.towerFloor(g));
+  const wk = G.weeklyDungeon(R.weekStartKey(today()), lvl);
+  const wkDone = g.weeklyDone.includes(wk.week);
+  const special = (d, route, label, sub, chip) => {
+    const open = dungeonOpen(d, lvl);
+    return `<button class="card dg ${open ? '' : 'locked'}" data-action="go" data-arg="dungeon/${route}">
+      <span class="dg-mon">${open ? monsterSvg({ family: d.family, color: d.color, boss: true, size: 56 }) : icons.lock}</span>
+      <span class="dg-body"><span class="hd" style="font-size:11px">${label}</span><h3>${esc(d.name)}</h3><span class="tiny muted">${open ? esc(sub) : `Opens at level ${dungeonNeedLevel(d)}`}</span><span class="dg-meta">${chip}</span></span>
+    </button>`;
+  };
   screen.innerHTML = `
     <header class="topbar"><h1>Dungeons</h1>${coinPill()}</header>
     <section class="card">
-      <div class="row-between"><div><h2 style="margin:0 0 4px">Daily keys</h2><span class="tiny muted">Each dungeon run uses a key. Keys refill at midnight.</span></div>${keyIcons(keys)}</div>
+      <div class="row-between"><div><h2 style="margin:0 0 4px">Daily keys</h2><span class="tiny muted">Each attempt uses a key. Keys refill at midnight.</span></div>${keyIcons(keys)}</div>
     </section>
+    ${special(tower, 'tower', 'Endless Tower', `Floor ${tower.floor} · ${forYou(tower)}`, `<span class="chip chip-cyan">Best floor ${g.tower.best}</span>${tower.chest ? `<span class="chip" style="color:${G.CHESTS[tower.chest].color};border-color:${G.CHESTS[tower.chest].color}88">${icons.chest}${tower.chest}</span>` : ''}`)}
+    ${special(wk, 'weekly', 'Weekly dungeon · new boss every Monday', forYou(wk), wkDone ? '<span class="chip chip-good">Reward collected this week</span>' : `<span class="chip chip-gold">${icons.coin}${G.WEEKLY_COINS}</span><span class="chip" style="color:${G.CHESTS[wk.chest].color};border-color:${G.CHESTS[wk.chest].color}88">${icons.chest}${wk.chest}</span>`)}
     <div class="seg">${Object.entries(G.TIERS).map(([id, t]) => `<button class="${tier === id ? 'active' : ''}" data-action="dg-tier" data-arg="${id}">${t.name}</button>`).join('')}</div>
     ${tierOpen ? '' : `<section class="card notice"><p>${G.TIERS[tier].name} dungeons open at level ${G.TIERS[tier].level}.</p></section>`}
     ${list.map((d) => {
       const open = G.dungeonUnlocked(d, lvl);
       const rec = g.dungeons[d.id];
       return `<button class="card dg ${open ? '' : 'locked'}" data-action="go" data-arg="dungeon/${d.id}">
-        <span class="dg-ic" style="color:${d.color}">${open ? (d.kind === 'run' ? icons.run : icons.skull) : icons.lock}</span>
+        <span class="dg-mon">${open ? (d.kind === 'run' ? `<span class="dg-ic" style="color:${d.color}">${icons.run}</span>` : monsterSvg({ family: d.family, color: d.color, boss: true, size: 56 })) : icons.lock}</span>
         <span class="dg-body">
           <h3>${esc(d.name)}</h3>
           <span class="tiny muted">${esc(G.dungeonGoal(d))}</span>
-          <span class="dg-meta">${open ? '' : `<span class="chip">Level ${Math.max(d.level, G.TIERS[d.tier].level)}</span>`}<span class="chip" style="color:${G.CHESTS[d.chest].color};border-color:${G.CHESTS[d.chest].color}88">${icons.chest}${d.chest}</span>${d.story ? '<span class="chip chip-gold">Story boss</span>' : ''}${rec ? `<span class="chip chip-good">${rec.clears}× cleared · best ${formatDuration(rec.bestMs)}</span>` : ''}</span>
+          ${open && d.kind !== 'run' ? `<span class="tiny cyan-text">${forYou(d)}</span>` : ''}
+          <span class="dg-meta">${open ? '' : `<span class="chip">Level ${dungeonNeedLevel(d)}</span>`}<span class="chip" style="color:${G.CHESTS[d.chest].color};border-color:${G.CHESTS[d.chest].color}88">${icons.chest}${d.chest}</span>${d.story ? '<span class="chip chip-gold">Story boss</span>' : ''}${rec ? `<span class="chip chip-good">${rec.clears}× cleared · best ${formatDuration(rec.bestMs)}</span>` : ''}</span>
         </span>
       </button>`;
     }).join('')}
-    <p class="tiny muted center">Dungeons give coins and chests. XP comes from the reps themselves, as always.</p>`;
+    <p class="tiny muted center">Dungeons give coins and chests (a chest on the first clear). XP comes from the reps themselves, as always.</p>`;
 }
 
 function renderDungeonBrief(id) {
-  const d = G.dungeonById(id);
+  const d = dungeonFor(id);
   if (!d) { go('dungeons'); return; }
   const lvl = level();
   const g = state.game;
-  const open = G.dungeonUnlocked(d, lvl);
+  const open = dungeonOpen(d, lvl);
   const keys = G.keysLeft(g, today());
-  const rec = g.dungeons[d.id];
+  const rec = d.tower || d.weekly ? null : g.dungeons[d.id];
   const tierInfo = G.TIERS[d.tier];
   const runBusy = d.kind === 'run' && (native.available ? native.runActive() : webRun.active());
+  const p = G.proficiency(state, lvl);
   let action;
-  if (!open) action = `<button class="btn btn-primary btn-block" disabled>Reach level ${Math.max(d.level, tierInfo.level)}</button>`;
+  if (!open) action = `<button class="btn btn-primary btn-block" disabled>Reach level ${dungeonNeedLevel(d)}</button>`;
   else if (keys <= 0) action = '<button class="btn btn-primary btn-block" disabled>No keys left today</button>';
   else if (runBusy) action = '<button class="btn btn-primary btn-block" disabled>Finish your current run first</button>';
-  else action = `<button class="btn btn-red btn-block" data-action="dg-enter" data-arg="${d.id}">${icons.sword} Enter dungeon</button>`;
+  else action = `<button class="btn btn-red btn-block" data-action="dg-enter" data-arg="${d.tower ? 'tower' : d.weekly ? 'weekly' : d.id}">${icons.sword} Enter dungeon</button>`;
+  const reward = d.tower
+    ? { coins: G.towerCoins(d.floor), chest: d.chest }
+    : d.weekly ? (g.weeklyDone.includes(d.week) ? null : { coins: G.WEEKLY_COINS, chest: d.chest })
+      : (rec ? { coins: Math.round(tierInfo.coins / 2) } : { coins: tierInfo.coins + tierInfo.first, chest: d.chest });
+  const healText = d.heal === 'regen' ? 'heals when you pause for more than 2.5 seconds' : d.heal === 'surge' ? 'heals a chunk every 25 seconds' : '';
   screen.innerHTML = `
     ${backBar(esc(d.name), 'dungeons')}
     <section class="card red">
-      <div class="brief-boss" style="color:${d.color}">
-        ${icons.skull}
-        <span class="hd" style="color:#fb7185">${tierInfo.name} dungeon · boss</span>
+      <div class="brief-boss">
+        ${d.kind === 'run' ? `<span style="color:${d.color}">${icons.run.replace('class="ico"', 'class="ico" style="width:64px;height:64px"')}</span>` : monsterSvg({ family: d.family, color: d.color, boss: true, size: 130 })}
+        <span class="hd" style="color:#fb7185">${d.tower ? `Endless Tower · floor ${d.floor}` : d.weekly ? 'Weekly boss' : `${tierInfo.name} dungeon`}</span>
         <h3 style="font-size:26px;color:var(--text)">${esc(d.boss)}</h3>
         <span class="small muted">${esc(G.dungeonGoal(d))}</span>
       </div>
       <div class="brief-grid">
-        <div><span class="tiny muted">Goal</span><b>${d.kind === 'run' ? `${d.target / 1000} km` : d.kind === 'plank' ? `${d.target} s` : d.target}</b></div>
+        ${d.kind === 'run'
+          ? `<div><span class="tiny muted">Distance</span><b>${d.target / 1000} km</b></div>`
+          : `<div><span class="tiny muted">Boss health</span><b>${fmt(G.bossHp(d))}</b></div>`}
         <div><span class="tiny muted">Time</span><b>${formatDuration(d.limitSec * 1000)}</b></div>
         <div><span class="tiny muted">Keys</span><b>${keys} / ${G.KEYS_PER_DAY}</b></div>
       </div>
+      ${d.kind !== 'run' ? `<p class="small" style="margin:10px 0 0;text-align:center"><span class="cyan-text">${forYou(d)}</span><br><span class="tiny muted">Your hit: ${fmt(G.damagePerRep(state, lvl, d.kind))} · critical hits ${Math.round(p.crit * 100)}% · boss healing cut ${Math.round(p.healCut * 100)}%</span></p>` : ''}
     </section>
     <section class="card">
       <h2>Rewards</h2>
-      <div class="reward-line" style="margin:0">${rewardChips({ coins: tierInfo.coins, chest: d.chest })}${rec ? '' : `<span class="chip chip-cyan">+${G.FIRST_CLEAR_COINS} coins first clear</span>`}</div>
+      <div class="reward-line" style="margin:0">${reward ? rewardChips(reward) : '<span class="tiny muted">Weekly reward already collected. You can still fight it for practice.</span>'}${!d.tower && !d.weekly && rec ? '<span class="tiny muted">Repeat clear: half coins, no chest</span>' : ''}</div>
       <ul class="plain-list small" style="margin-top:10px">
         ${d.kind === 'run'
           ? '<li>Your moving time counts, so stops at traffic lights do not.</li><li>The run must count: your steps have to match the distance, so cycling or riding does not clear it.</li>'
-          : '<li>The timer starts when the camera first sees you.</li><li>Every rep hits the boss. Reach the goal before the time runs out.</li><li>The set must count (not too fast) to clear the dungeon.</li>'}
+          : `<li>The timer starts when the camera first sees you.</li><li>Every rep hits the boss. Bring its health to zero before the time runs out.</li>${healText ? `<li>This boss ${healText}. Legs skills, Endurance and the Runner class cut its healing.</li>` : ''}<li>The set must count (not too fast) to clear the dungeon.</li>`}
         <li>Your XP counts whether you win or lose.</li>
       </ul>
       ${rec ? `<p class="tiny muted" style="margin:8px 0 0">Cleared ${rec.clears} ${rec.clears === 1 ? 'time' : 'times'}. Best: ${formatDuration(rec.bestMs)}.</p>` : ''}
@@ -2084,8 +2195,8 @@ function renderDungeonBrief(id) {
 }
 
 function enterDungeon(id) {
-  const d = G.dungeonById(id);
-  if (!d || !G.dungeonUnlocked(d, level()) || G.keysLeft(state.game, today()) <= 0) return;
+  const d = dungeonFor(id);
+  if (!d || !dungeonOpen(d, level()) || G.keysLeft(state.game, today()) <= 0) return;
   if (d.kind === 'run') {
     ui.pendingRunDungeon = d.id;
     location.hash = '#/run';
@@ -2207,7 +2318,7 @@ function renderShop() {
     return `<div class="shop-item">
       <span class="shop-art" style="border-color:${rc.color}">${itemArt(it, 34)}</span>
       <span class="grow"><b>${esc(it.name)}</b>${deals.includes(it.id) ? ' <span class="deal">25% off</span>' : ''}<div class="rar" style="color:${rc.color}">${rc.name} ${esc(G.SLOTS.find((s) => s.id === it.slot).name)}</div></span>
-      ${own ? '<span class="chip chip-good">Owned</span>' : `<button class="btn btn-secondary btn-small" data-action="buy" data-arg="${it.id}" ${g.coins >= price ? '' : 'disabled'}><span class="price">${price < base ? `<s>${fmt(base)}</s>` : ''}${icons.coin}${fmt(price)}</span></button>`}
+      ${own ? '<span class="chip chip-good">Owned</span>' : price == null ? `<span class="chip" style="color:${rc.color};border-color:${rc.color}88">${icons.chest}Legend chests</span>` : `<button class="btn btn-secondary btn-small" data-action="buy" data-arg="${it.id}" ${g.coins >= price ? '' : 'disabled'}><span class="price">${price < base ? `<s>${fmt(base)}</s>` : ''}${icons.coin}${fmt(price)}</span></button>`}
     </div>`;
   };
   screen.innerHTML = `
@@ -2229,7 +2340,7 @@ function renderShop() {
       <h2>All gear</h2>
       ${items.map(row).join('')}
     </section>
-    <p class="tiny muted center">Some gear only comes from story chapters and trials.</p>`;
+    <p class="tiny muted center">Mythic gear only drops from Legend chests. Some gear only comes from story chapters.</p>`;
 }
 
 function confirmBuy(id) {
@@ -2290,20 +2401,23 @@ function openAchievement(id) {
 // world map
 function renderMap() {
   const m = G.mapProgress(state);
-  const cls = G.CLASSES[state.game.classId];
-  const factor = G.mapDistanceFactor(state.game);
+  const factor = G.mapDistanceFactor(state);
+  const cur = m.current ? m.current.km : 0;
+  const seg = m.next ? Math.max(0.1, m.next.km - cur) : 1;
+  const nm = m.nextMilestone;
   screen.innerHTML = `
     ${backBar('World map', 'home', coinPill())}
     <section class="card">
-      <div class="row-between"><div><div class="hd" style="font-size:11px">Distance travelled</div><div class="dsp" style="font-size:34px;margin-top:4px">${m.km.toFixed(1)} <span class="small muted" style="font-family:system-ui">km</span></div></div>${icons.map.replace('class="ico"', 'class="ico" style="width:40px;height:40px;color:var(--accent-2)"')}</div>
-      ${m.next ? `${bar((m.km - (m.current ? m.current.need : 0)) / Math.max(0.1, m.next.need - (m.current ? m.current.need : 0)), 'cyan')}<div class="tiny muted">${Math.max(0, m.next.need - m.km).toFixed(1)} km to ${esc(m.next.name)}</div>` : '<p class="small gold-text">You have explored the whole map.</p>'}
-      <p class="tiny muted" style="margin:6px 0 0">Every GPS run and walk moves you along the map.${factor > 1 ? ` Cardio skills add ${Math.round((factor - 1) * 100)}%.` : ''}${cls && cls.mapFactor ? ` Runner class: zones open after ${Math.round((1 - cls.mapFactor) * 100)}% fewer km.` : ''}</p>
+      <div class="row-between"><div><div class="hd" style="font-size:11px">Distance travelled</div><div class="dsp" style="font-size:34px;margin-top:4px">${m.km.toFixed(1)} <span class="small muted" style="font-family:system-ui">of ${fmt(G.ZONES[G.ZONES.length - 1].km)} km</span></div></div>${icons.map.replace('class="ico"', 'class="ico" style="width:40px;height:40px;color:var(--accent-2)"')}</div>
+      ${bar(m.km / G.ZONES[G.ZONES.length - 1].km, 'cyan thin')}
+      ${m.next ? `${bar((m.km - cur) / seg, 'gold')}<div class="row-between tiny"><span class="muted">${Math.max(0, m.next.km - m.km).toFixed(1)} km to ${esc(m.next.name)}</span>${nm ? `<span class="gold-text">Next reward at ${nm.km} km</span>` : ''}</div>` : '<p class="small gold-text">You have explored the whole map.</p>'}
+      <p class="tiny muted" style="margin:6px 0 0">Every GPS run and walk moves you along the map. Small rewards are paid every few km.${factor > 1 ? ` Your class and Cardio skills make each km count ${Math.round((factor - 1) * 100)}% further.` : ''}</p>
     </section>
     <section class="card">
       <div class="map-wrap">
         ${m.zones.map((z) => `<div class="zone ${z.reached ? 'reached' : ''} ${m.current && m.current.id === z.id ? 'here' : ''}">
           <span class="zone-pin">${z.reached ? (m.current && m.current.id === z.id ? icons.star : icons.check) : icons.lock}</span>
-          <span class="zone-body"><h3>${esc(z.name)}</h3><span class="tiny muted">${z.need ? `${z.need} km` : 'Start'}</span>${z.reward ? `<span class="reward-line" style="margin:4px 0 0">${rewardChips(z.reward)}</span>` : ''}</span>
+          <span class="zone-body"><h3>${esc(z.name)}</h3><span class="tiny muted">${z.km ? `${fmt(z.km)} km` : 'Start'}</span>${z.reward ? `<span class="reward-line" style="margin:4px 0 0">${rewardChips(z.reward)}</span>` : ''}</span>
           ${z.reached && !z.claimed ? `<button class="btn btn-gold btn-small" data-action="claim-zone" data-arg="${z.id}">Claim</button>` : ''}
         </div>`).join('')}
       </div>
@@ -2379,7 +2493,7 @@ function renderSettings() {
       <p class="small">${serverStatus}</p>
       ${cfg.configured ? '<button class="btn btn-secondary btn-block" data-action="sync">Sync now</button>' : ''}
       <details class="advanced"><summary>Server connection (advanced)</summary>
-        <p class="tiny muted">For the person running the RepRank server: paste the Supabase project URL and the public (anon or publishable) key. See README.md.</p>
+        <p class="tiny muted">For the person running the XPedition server: paste the Supabase project URL and the public (anon or publishable) key. See README.md.</p>
         <label class="field"><span>Server URL</span><input id="srv-url" placeholder="https://xxxx.supabase.co" value="${esc(state.server.url)}"></label>
         <label class="field"><span>Public key</span><input id="srv-key" placeholder="sb_publishable_... or eyJ..." value="${esc(state.server.key)}"></label>
         <button class="btn btn-secondary btn-block" data-action="save-server">Save and connect</button>
@@ -2387,14 +2501,29 @@ function renderSettings() {
     </section>
     <section class="card">
       <h2>Privacy</h2>
-      <p class="small muted">Camera video is processed on your phone and never uploaded or saved. RepRank reads your step count, and uses GPS only while you track a run or walk; the route stays on your phone.${native.available ? '' : ' On iPhone, the motion sensor counts your steps during a run or walk.'} The leaderboard shows your display name, colour, level and rank. Your workout numbers (reps, time, distance, steps) are sent to the RepRank server only when the online leaderboard is connected.</p>
+      <p class="small muted">Camera video is processed on your phone and never uploaded or saved. XPedition reads your step count, and uses GPS only while you track a run or walk; the route stays on your phone.${native.available ? '' : ' On iPhone, the motion sensor counts your steps during a run or walk.'} The leaderboard shows your display name, colour, level and rank. Your workout numbers (reps, time, distance, steps) are sent to the XPedition server only when the online leaderboard is connected.${native.available ? ' The app checks the XPedition website for updates; nothing about you is sent with these checks.' : ''}</p>
+    </section>
+    <section class="card">
+      <h2>App updates</h2>
+      ${native.available ? `
+        <p class="small">XPedition ${APP_VERSION} · build ${native.versionCode()}${native.webVersion() ? ` · live update ${native.webVersion()}` : ''}</p>
+        ${ui.apkUpdate && Number(ui.apkUpdate.versionCode) > native.versionCode() ? `<button class="btn btn-gold btn-block" data-action="apk-update">Install XPedition ${esc(ui.apkUpdate.versionName || '')}</button>` : ''}
+        ${ui.webUpdateReady ? '<button class="btn btn-gold btn-block" data-action="restart-app">Restart to finish the update</button>' : ''}
+        <button class="btn btn-secondary btn-block" data-action="check-update">Check for updates</button>
+        <p class="tiny muted">Small updates download by themselves and are used the next time you open the app. Bigger ones show an Update button. Never uninstall the app to update: your progress is saved on this phone.</p>`
+        : '<p class="small muted">The iPhone version always loads the newest version when you are online. If you still see an old version, close it fully and open it again.</p>'}
+    </section>
+    <section class="card">
+      <h2>Reset all progress</h2>
+      <p class="small muted">Start again from level 1. Erases your XP, history, coins, gear, quests and all game progress, on this phone and on the leaderboard. Your name, colour and friend code stay.</p>
+      <button class="btn btn-danger btn-block" data-action="reset-1">Reset all progress</button>
     </section>
     <section class="card">
       <h2>Delete my data</h2>
       <p class="small muted">Removes your account from the leaderboard server and erases everything on this phone.</p>
       <button class="btn btn-danger btn-block" data-action="delete-all">Delete my account and data</button>
     </section>
-    <p class="tiny muted center">RepRank ${APP_VERSION} (${esc(native.version())})</p>`;
+    <p class="tiny muted center">XPedition ${APP_VERSION} (${esc(native.version())})</p>`;
 }
 
 async function saveProfile() {
@@ -2418,6 +2547,34 @@ async function saveProfile() {
   persist();
   toast('Profile saved', 'good');
   renderSettings();
+}
+
+async function resetProgress() {
+  if (state.server.playerId) {
+    try { await api.resetPlayer(state); }
+    catch (e) {
+      if (e.message !== 'invalid_player') {
+        closeModal();
+        toast('Could not reach the server. Connect to the internet and try again.', 'bad');
+        return;
+      }
+    }
+  }
+  if (native.available && native.runActive()) native.stopRun();
+  native.clearRun();
+  webRun.clear();
+  stopCamera();
+  workout = null;
+  const keep = { profile: { ...state.profile }, server: state.server, settings: state.settings, steps: state.steps };
+  const fresh = defaultState();
+  for (const k of Object.keys(state)) delete state[k];
+  Object.assign(state, fresh, keep);
+  state.game = G.resetGame();
+  state.settings.seen3 = true;
+  persist();
+  closeModal();
+  toast('All progress reset. Choose your class to start again.', 'good');
+  go('class');
 }
 
 async function deleteEverything() {
@@ -2473,7 +2630,7 @@ document.addEventListener('click', async (ev) => {
       const err = document.getElementById('name-error');
       ui.ageOk = document.getElementById('age-check').checked;
       if (!NAME_RE.test(name)) { err.textContent = 'Use 2 to 20 letters, numbers, spaces, dots, dashes or underscores.'; return; }
-      if (!ui.ageOk) { err.textContent = 'RepRank is for people aged 13 and over.'; return; }
+      if (!ui.ageOk) { err.textContent = 'XPedition is for people aged 13 and over.'; return; }
       ui.draftName = name;
       ui.onboardStep = 3;
       renderOnboarding();
@@ -2563,7 +2720,7 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'share-code': {
-      const text = `Join me on RepRank and add my friend code: ${state.server.friendCode}`;
+      const text = `Join me on XPedition and add my friend code: ${state.server.friendCode}`;
       if (!native.share(text)) {
         try { await navigator.clipboard.writeText(state.server.friendCode); toast('Friend code copied'); } catch (e) { toast(state.server.friendCode); }
       }
@@ -2618,6 +2775,17 @@ document.addEventListener('click', async (ev) => {
       openModal(`<div class="confirm"><h2>Delete everything?</h2><p class="muted small">Your account, XP and history will be erased. This cannot be undone.</p><button class="btn btn-danger btn-block" data-action="delete-confirm">Delete</button><button class="btn btn-ghost btn-block" data-action="modal-close">Cancel</button></div>`);
       break;
     case 'delete-confirm': closeModal(); deleteEverything(); break;
+    case 'reset-1':
+      openModal(`<div class="confirm"><h2>Reset all progress?</h2><p class="muted small">This erases your XP, level, history, coins, gear, quests, story, map and achievements, on this phone and on the leaderboard. Your name, colour and friend code stay.</p><button class="btn btn-danger btn-block" data-action="reset-2">Continue</button><button class="btn btn-ghost btn-block" data-action="modal-close">Cancel</button></div>`);
+      break;
+    case 'reset-2':
+      openModal(`<div class="confirm"><h2>Are you sure?</h2><p class="muted small">You will start again at level 1 with nothing. This cannot be undone.</p><button class="btn btn-danger btn-block" data-action="reset-confirm">Yes, reset everything</button><button class="btn btn-ghost btn-block" data-action="modal-close">Keep my progress</button></div>`);
+      break;
+    case 'reset-confirm': resetProgress(); break;
+    case 'check-update': checkForUpdate({ manual: true }); break;
+    case 'apk-update': startApkUpdate(); break;
+    case 'update-later': state.settings.updateLaterDay = today(); persist(); closeModal(); break;
+    case 'restart-app': native.restartApp(); break;
     default: break;
   }
 });
@@ -2677,12 +2845,95 @@ window.RepRankApp = {
   _G: G,
 };
 
+
+// ---------- app updates (Android; UpdateManager.java) ----------
+const UPDATE_EVERY_MS = 6 * 3600 * 1000;
+
+function checkForUpdate({ manual = false } = {}) {
+  if (!native.available || !native.canUpdate()) return;
+  ui.updateManual = manual;
+  if (manual) toast('Checking for updates…');
+  native.checkUpdates();
+}
+
+function onUpdateInfo(text) {
+  const manual = ui.updateManual;
+  ui.updateManual = false;
+  let info = null;
+  try { info = JSON.parse(text); } catch (e) { info = null; }
+  if (!info || typeof info !== 'object') {
+    if (manual) toast('Could not check for updates. Check your internet connection and try again.', 'bad');
+    return;
+  }
+  state.settings.updateCheckedAt = Date.now();
+  persist();
+  const code = native.versionCode();
+  const app = info.app;
+  if (app && Number(app.versionCode) > code && app.url && app.sha256) {
+    ui.apkUpdate = app;
+    if (manual || (state.settings.updateLaterDay !== today() && !ui.modal)) showUpdateModal(app);
+    else if (!manual) toast('An update is available. Open Settings to install it.');
+    if (currentRoute().name === 'settings') render();
+    return;
+  }
+  const web = info.web;
+  if (web && Number(web.version) > Math.max(code, native.webVersion()) && Number(web.minVersionCode || 0) <= code && web.url && web.sha256) {
+    native.stageWebUpdate(web.url, Number(web.version), web.sha256);
+    if (manual) toast('Downloading an update…');
+    return;
+  }
+  if (manual) toast(`You have the newest version (XPedition ${APP_VERSION}).`, 'good');
+}
+
+function onUpdateState(text) {
+  let st = null;
+  try { st = JSON.parse(text); } catch (e) { st = null; }
+  if (!st) return;
+  if (st.state === 'web_ready') {
+    ui.webUpdateReady = true;
+    toast('Update downloaded. It is used the next time you open XPedition.', 'good');
+    if (currentRoute().name === 'settings') render();
+  } else if (st.state === 'needs_permission') {
+    openModal(`<div class="confirm"><h2>Allow updates</h2><p class="muted small">Android asks you to allow XPedition to install its own updates. Turn on <b>Allow from this source</b>, come back here and tap Update again.</p><button class="btn btn-primary btn-block" data-action="apk-update">Update</button><button class="btn btn-ghost btn-block" data-action="modal-close">Later</button></div>`);
+  } else if (st.state === 'failed' && ui.apkUpdating) {
+    toast(`The update could not be installed (${st.error}). Try again later.`, 'bad');
+  }
+  if (st.state !== 'apk_downloading') ui.apkUpdating = false;
+}
+
+function showUpdateModal(app) {
+  const notes = Array.isArray(app.notes) ? app.notes.slice(0, 6) : [];
+  openModal(`<div class="confirm">
+    <div class="sys-head">${icons.sync || icons.info} Update available</div>
+    <h2>XPedition ${esc(app.versionName || '')}</h2>
+    ${notes.length ? `<ul class="plain-list small">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+    <p class="tiny muted">Your progress is kept. Android will ask you to tap Update.</p>
+    <button class="btn btn-primary btn-block" data-action="apk-update">Update</button>
+    <button class="btn btn-ghost btn-block" data-action="update-later">Later</button>
+  </div>`);
+}
+
+function startApkUpdate() {
+  const app = ui.apkUpdate;
+  if (!app) return;
+  closeModal();
+  ui.apkUpdating = true;
+  native.startApkUpdate(app.url, app.sha256);
+  toast('Downloading the update…');
+}
+
 // ---------- start ----------
+if (state.profile && !state.settings.seen3) {
+  // Players from 2.0 (RepRank) see what changed in XPedition once.
+  if (state.game.welcomed) ui.showWhatsNew = true;
+  state.settings.seen3 = true;
+  persist();
+}
 if (state.profile && !state.game.welcomed) {
   // Players from version 1: a welcome gift for the game update. Their XP and history are untouched.
   state.game.welcomed = true;
   state.game.coins += 100;
-  G.addChest(state.game, 'bronze', 'RepRank 2.0 gift');
+  G.addChest(state.game, 'bronze', 'XPedition welcome gift');
   ui.showWelcome = true;
   persist();
 }
@@ -2693,6 +2944,12 @@ if (!native.available && 'serviceWorker' in navigator && location.protocol === '
 if (state.profile && native.available && native.runActive() && currentRoute().name === 'home') location.hash = '#/run';
 if (state.profile && !native.available && webRun.active() && currentRoute().name === 'home') location.hash = '#/run';
 render();
+if (native.available) {
+  native.webReady(); // the page started: a live update in use is good
+  native.on('updateInfo', onUpdateInfo);
+  native.on('updateState', onUpdateState);
+  if (state.profile && Date.now() - (state.settings.updateCheckedAt || 0) > UPDATE_EVERY_MS) setTimeout(() => checkForUpdate(), 5000);
+}
 native.on('steps', () => pollSteps()); // first sensor reading after the app opens
 pollSteps();
 setInterval(pollSteps, 30000);

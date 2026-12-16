@@ -336,7 +336,33 @@ input:focus, select:focus { border-color: var(--accent-2); box-shadow: 0 0 0 2px
 .brief-grid b { font-family: var(--display); font-size: 18px; }
 
 /* battle overlay on the camera */
-.bt-enemy { position: absolute; top: calc(68px + env(safe-area-inset-top)); left: 12px; right: 12px; padding: 10px 12px; border-radius: 6px; }
+.bt-enemy { position: absolute; top: calc(68px + env(safe-area-inset-top)); left: 12px; right: 12px; padding: 8px 12px 8px 8px; border-radius: 6px; display: flex; align-items: center; gap: 10px; }
+.bt-enemy.is-boss { border-color: rgba(255, 200, 87, 0.55); box-shadow: 0 0 18px rgba(255, 200, 87, 0.18); }
+.bt-mon { flex: none; width: 64px; height: 64px; display: flex; align-items: center; justify-content: center; }
+.is-boss .bt-mon { width: 74px; height: 74px; }
+.bt-mon svg { display: block; overflow: visible; }
+.bt-enemy-info { flex: 1; min-width: 0; }
+.bt-enemy-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-lvl { font-family: var(--display); font-weight: 700; font-size: 13px; color: var(--muted); letter-spacing: 0.08em; flex: none; }
+.bt-heal { font-size: 12px; color: #4ade80; font-family: var(--display); font-weight: 700; letter-spacing: 0.06em; }
+.bt-mon.mon-hit svg { animation: monhit 0.36s ease-out; }
+.bt-mon.mon-hit .mon-body { filter: brightness(2.2) saturate(0.6); }
+.bt-mon.mon-heal svg { animation: monheal 0.7s ease-out; }
+.bt-mon.mon-dead .mon-l { animation: monsplitl 0.85s ease-in forwards; }
+.bt-mon.mon-dead .mon-r { animation: monsplitr 0.85s ease-in forwards; }
+.bt-mon.mon-dead .mon-glow { animation: fadeout 0.6s forwards; }
+@keyframes monhit { 0% { transform: translateX(0); } 20% { transform: translateX(-6px) rotate(-4deg); } 45% { transform: translateX(5px) rotate(3deg); } 70% { transform: translateX(-3px); } 100% { transform: none; } }
+@keyframes monheal { 0% { filter: none; } 35% { filter: drop-shadow(0 0 10px #4ade80) brightness(1.3); transform: scale(1.06); } 100% { filter: none; transform: none; } }
+@keyframes monsplitl { to { transform: translate(-18px, 26px) rotate(-24deg); opacity: 0; } }
+@keyframes monsplitr { to { transform: translate(18px, 26px) rotate(24deg); opacity: 0; } }
+@keyframes fadeout { to { opacity: 0; } }
+.mon-half { transform-box: fill-box; transform-origin: 50% 100%; }
+.mon-svg.boss .mon-glow { animation: bossglow 2.4s ease-in-out infinite alternate; }
+@keyframes bossglow { from { opacity: 0.6; } to { opacity: 1; } }
+.pop.heal { color: #4ade80; font-size: 26px; top: 30%; }
+.dg-mon { width: 58px; height: 58px; flex: none; display: flex; align-items: center; justify-content: center; }
+.dg-mon > .ico { width: 26px; height: 26px; color: var(--dim); }
+.dg-mon svg.mon-svg { overflow: visible; }
 .bt-enemy-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .bt-enemy-name { font-family: var(--display); font-weight: 700; font-size: 17px; letter-spacing: 0.04em; }
 .bt-enemy .bar { height: 10px; margin: 6px 0 0; }
@@ -582,3 +608,40 @@ input:focus, select:focus { border-color: var(--accent-2); box-shadow: 0 0 0 2px
 button.card { display: flex; width: 100%; text-align: left; color: inherit; font: inherit; cursor: pointer; }
 button.card .grow { display: flex; flex-direction: column; gap: 3px; }
 button.card .bar { margin: 3px 0 1px; }
+
+/* avatar gear animations (legendary and mythic) */
+.av-anim .av-spin { animation: avspin 9s linear infinite; transform-origin: 50px 58px; }
+.av-anim .av-spin-slow { animation: avspin 24s linear infinite; transform-origin: 50px 58px; }
+.av-anim .av-flicker { animation: avflicker 1.1s ease-in-out infinite alternate; transform-origin: 50px 58px; }
+.av-anim .av-flash { animation: avflash 2.6s steps(1) infinite; }
+.av-anim .av-pulse { animation: avpulse 2.4s ease-in-out infinite alternate; transform-origin: 50px 58px; }
+.av-anim .av-flap { animation: avflap 2.2s ease-in-out infinite; transform-origin: 50px 52px; }
+.av-anim .av-twinkle { animation: avtwinkle 1.8s ease-in-out infinite alternate; }
+.av-anim .av-twinkle:nth-of-type(2n) { animation-delay: -0.9s; }
+@keyframes avspin { to { transform: rotate(360deg); } }
+@keyframes avflicker { 0% { opacity: 0.75; transform: scale(0.98); } 50% { opacity: 1; } 100% { opacity: 0.85; transform: scale(1.03); } }
+@keyframes avflash { 0%, 100% { opacity: 1; } 8% { opacity: 0.35; } 12% { opacity: 1; } 16% { opacity: 0.5; } 20% { opacity: 1; } }
+@keyframes avpulse { from { opacity: 0.7; transform: scale(0.97); } to { opacity: 1; transform: scale(1.04); } }
+@keyframes avflap { 0%, 100% { transform: scaleX(1); } 50% { transform: scaleX(0.9) translateY(2px); } }
+@keyframes avtwinkle { from { opacity: 0.35; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .av-anim *, .mon-svg * { animation: none !important; } }
+
+/* battle strength */
+.prof-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.prof-grid div { background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); border-radius: 6px; padding: 8px; text-align: center; }
+.prof-grid span { display: block; font-size: 11px; color: var(--muted); }
+.prof-grid b { display: block; font-family: var(--display); font-size: 20px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+/* help */
+.help-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.help-chip { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03); color: var(--text); font-size: 13px; cursor: pointer; }
+.help-chip .ico { width: 15px; height: 15px; color: var(--accent-soft); }
+.help-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.help-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel, rgba(255, 255, 255, 0.03)); color: var(--text); text-align: left; cursor: pointer; }
+.help-tile .ico { width: 22px; height: 22px; color: var(--accent-2); }
+.help-tile b { font-family: var(--display); font-size: 16px; letter-spacing: 0.03em; }
+.help-tile span { font-size: 12px; color: var(--muted); line-height: 1.35; }
+.help-page p, .help-page li { line-height: 1.5; }
+.help-table { width: 100%; font-size: 12.5px; border-collapse: collapse; margin: 6px 0; }
+.help-table th, .help-table td { padding: 6px 5px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.help-table th { color: var(--muted); font-weight: 600; font-size: 11.5px; }

@@ -62,4 +62,5 @@ export const api = {
   updateProfile: (state, name, color) => rpc(state, 'update_profile', { ...auth(state), p_name: name, p_color: color }),
   report: (state, targetName, reason) => rpc(state, 'report_player', { ...auth(state), p_target_name: targetName, p_reason: reason }),
   deletePlayer: (state) => rpc(state, 'delete_player', auth(state)),
+  resetPlayer: (state) => rpc(state, 'reset_player', auth(state)),
 };

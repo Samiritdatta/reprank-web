@@ -1,0 +1,21 @@
+{
+  "app": {
+    "versionCode": 12,
+    "versionName": "3.0.0",
+    "url": "https://samiritdatta.github.io/reprank-web/android/XPedition-12.apk",
+    "sha256": "40d2942c2eff4d22763893838da2203626b21909e06175951104946b57a23a0e",
+    "notes": [
+      "RepRank is now XPedition",
+      "Monsters with real health, crits and boss healing",
+      "30 dungeons, the Endless Tower and a weekly boss",
+      "A 1,200 km world map and 12 story chapters",
+      "New avatar, 66 pieces of gear, and Help on the Hero screen"
+    ]
+  },
+  "web": {
+    "version": 12,
+    "minVersionCode": 12,
+    "url": "https://samiritdatta.github.io/reprank-web/android/XPedition-web-12.zip",
+    "sha256": "d5d57457d9bcfa3c0b131b44e3263f420141f69aff23e1a596ba7c976da30341"
+  }
+}

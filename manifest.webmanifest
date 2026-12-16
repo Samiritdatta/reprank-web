@@ -1,6 +1,6 @@
 {
-  "name": "RepRank",
-  "short_name": "RepRank",
+  "name": "XPedition",
+  "short_name": "XPedition",
   "description": "Train for real. Level up for real.",
   "start_url": "./index.html",
   "scope": "./",

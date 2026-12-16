@@ -76,4 +76,14 @@ export const native = {
   },
   openAppSettings() { call('openAppSettings'); },
   version() { return call('getAppVersion') || 'web'; },
+  // Updates (UpdateManager.java). versionCode: the installed app build; webVersion: the live web update in use (0 = the one in the app).
+  versionCode() { const v = Number(call('getVersionCode')); return Number.isFinite(v) ? v : 0; },
+  webVersion() { const v = Number(call('getWebVersion')); return Number.isFinite(v) ? v : 0; },
+  canUpdate() { return call('canSelfUpdate') === true; },
+  checkUpdates() { call('checkUpdates'); },
+  startApkUpdate(url, sha256) { return call('startApkUpdate', String(url), String(sha256)) || 'unavailable'; },
+  stageWebUpdate(url, version, sha256) { return call('stageWebUpdate', String(url), version | 0, String(sha256)) || 'unavailable'; },
+  updateState() { try { return JSON.parse(call('getUpdateState') || 'null'); } catch (e) { return null; } },
+  restartApp() { call('restartApp'); },
+  webReady() { call('webReady'); },
 };
