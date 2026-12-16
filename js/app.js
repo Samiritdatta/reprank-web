@@ -462,7 +462,15 @@ function iosInstallTip() {
   const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const standalone = window.navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
   if (!ios || standalone || native.available || state.settings.iosTipDismissed) return '';
-  return `<section class="card notice"><p><b>Add RepRank to your Home Screen.</b> In Safari, tap the Share button, then Add to Home Screen. It then opens full screen like an app.</p><button class="btn btn-ghost" data-action="dismiss-ios-tip">OK</button></section>`;
+  let how;
+  if (/CriOS/.test(ua)) {
+    how = 'In Chrome, tap the Share button at the top right, next to the address bar, then Add to Home Screen.';
+  } else if (/FxiOS|EdgiOS|OPiOS|DuckDuckGo|GSA\//.test(ua)) {
+    how = 'Tap your browser\'s Share button, then Add to Home Screen. If you can\'t find it, open this page in Safari or Chrome.';
+  } else {
+    how = 'In Safari, tap the Share button (on newer iPhones it is under the ... button), then Add to Home Screen.';
+  }
+  return `<section class="card notice"><p><b>Add RepRank to your Home Screen.</b> ${how} It then opens full screen like an app.</p><button class="btn btn-ghost" data-action="dismiss-ios-tip">OK</button></section>`;
 }
 
 function renderHome() {
