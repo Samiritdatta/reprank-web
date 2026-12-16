@@ -283,3 +283,16 @@ input:focus, select:focus { border-color: var(--accent); }
   .quick { grid-template-columns: repeat(2, 1fr); }
   .rank-name { font-size: 22px; }
 }
+
+/* Pocket mode for web runs (iPhone): black screen, taps ignored, hold to unlock */
+.pocket { position: fixed; inset: 0; z-index: 40; background: #000; color: #6b7088; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: calc(40px + env(safe-area-inset-top)) 24px calc(32px + env(safe-area-inset-bottom)); touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pocket-mid { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.pocket-mode { font-size: 15px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.pocket-km { font-size: 88px; font-weight: 900; line-height: 1; color: #8a8fa8; font-variant-numeric: tabular-nums; }
+.pocket-unit { font-size: 16px; }
+.pocket-time { font-size: 32px; font-weight: 700; margin-top: 18px; font-variant-numeric: tabular-nums; }
+.pocket-warn { min-height: 20px; font-size: 14px; color: #8a6a2a; margin-top: 10px; }
+.pocket-hold { position: relative; overflow: hidden; width: 100%; max-width: 320px; height: 58px; border-radius: 999px; border: 1px solid #2a2d3a; background: #0a0b10; color: #8a8fa8; font: inherit; font-weight: 700; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pocket-fill { position: absolute; inset: 0; width: 0; background: #1e1a3a; }
+.pocket-hold.holding .pocket-fill { width: 100%; transition: width 1.2s linear; }
+.pocket-label { position: relative; }

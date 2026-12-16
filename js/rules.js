@@ -85,6 +85,7 @@ export const REASON_TEXT = {
   vehicle: 'Part of this looked like travel in a vehicle (faster than anyone runs), so it earned no XP.',
   steps_mismatch: 'Your steps did not match the distance (for example cycling, travelling in a vehicle, or shaking the phone), so it earned no XP.',
   no_step_sensor: 'This phone has no step counter, so runs cannot be checked. Saved to your history without XP.',
+  no_motion: 'Motion was off, so your steps could not be checked. Saved to your history without XP.',
   short: 'Too short to count. Go at least 50 metres.',
 };
 

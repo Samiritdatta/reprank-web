@@ -8,6 +8,7 @@ import { RepCounter, POSE_CONNECTIONS } from './reps.js';
 import { getPoseEngine } from './pose.js';
 import { icons, logo } from './icons.js';
 import { analyzeTrack, validateRun, runXp, formatDuration, formatPace, formatKm } from './run.js';
+import { webRun } from './webrun.js';
 
 const APP_VERSION = '1.0.0';
 const COLORS = ['#7c5cff', '#22d3ee', '#34d399', '#f59e0b', '#f43f5e', '#e879f9'];
@@ -44,6 +45,7 @@ const ui = {
 let workout = null;
 let runView = null; // live GPS run: { startedAt, points, steps, fromP, fromS }
 let runTimer = null;
+let webRunTimer = null; // iPhone / web version only (webrun.js)
 
 const screen = document.getElementById('screen');
 const tabbar = document.getElementById('tabbar');
@@ -212,14 +214,14 @@ function pollSteps() {
   }
 }
 
-function recordRun(summary) {
+function recordRun(summary, opts = {}) {
   const before = level();
   const key = today();
   const d = getDay(state, key);
-  const check = validateRun(summary, native.hasStepSensor());
+  const check = validateRun(summary, opts.hasSteps !== undefined ? opts.hasSteps : native.hasStepSensor());
   let xp = 0;
   let raw = 0;
-  let reason = check.reason;
+  let reason = check.reason === 'no_step_sensor' && opts.noStepsReason ? opts.noStepsReason : check.reason;
   if (check.ok) {
     raw = runXp(summary);
     xp = applyXp(d, 'run', raw);
@@ -373,7 +375,7 @@ function render() {
   if (!state.profile) { renderOnboarding(); refreshChrome(); return; }
   const { name, arg } = currentRoute();
   if (workout && name !== 'workout') endWorkoutQuietly();
-  if (name !== 'run') { ui.runResult = null; stopRunPolling(); }
+  if (name !== 'run') { ui.runResult = null; stopRunPolling(); stopWebRunPolling(); pocketOff(); }
   const view = {
     home: renderHome, train: renderTrain, workout: renderWorkout, board: renderBoard, profile: renderProfile,
     settings: renderSettings, history: renderHistory, log: renderLog, rules: renderRules, run: renderRun,
@@ -487,7 +489,7 @@ function renderHome() {
   screen.innerHTML = `
     <header class="topbar"><div class="brand">${logo(26)}<span>RepRank</span></div><div id="sync-pill">${syncPill()}</div></header>
     ${note}${flagged}${iosInstallTip()}
-    ${native.available && native.runActive() ? `<section class="card notice run-banner"><div class="row-between"><div class="row">${icons.run}<b>Run in progress</b></div><button class="btn btn-primary btn-small" data-action="go" data-arg="run">Open</button></div></section>` : ''}
+    ${(native.available ? native.runActive() : webRun.active()) ? `<section class="card notice run-banner"><div class="row-between"><div class="row">${icons.run}<b>Run in progress</b></div><button class="btn btn-primary btn-small" data-action="go" data-arg="run">Open</button></div></section>` : ''}
     <section class="card hero">
       <div class="hero-row">
         ${hexBadge(lp.level, rank.color, 76, 'hero-badge')}
@@ -868,6 +870,7 @@ function pollRun() {
 }
 
 function renderRun() {
+  if (!native.available) { renderWebRun(); return; }
   const back = `<button class="icon-btn" data-action="go" data-arg="${native.runActive() ? 'home' : 'train'}" aria-label="Back">${icons.back}</button>`;
   if (!native.available || !native.hasGps()) {
     screen.innerHTML = `
@@ -954,6 +957,7 @@ function renderRunResult() {
       <div class="result-amount">${formatKm(s.distanceM)} km ${label}</div>
       <div class="result-xp ${a.xp ? 'gold-text' : 'muted'}">+${a.xp} XP</div>
       ${reason}
+      ${r.missed && r.missed.count ? `<p class="small muted center">Paused ${r.missed.count === 1 ? 'once' : `${r.missed.count} times`}: ${formatDuration(r.missed.ms)} was not counted.</p>` : ''}
       <div class="card result-stats">
         <div><span class="muted small">Moving time</span><b>${formatDuration(s.movingMs)}</b></div>
         <div><span class="muted small">Pace /km</span><b>${formatPace(s.distanceM, s.movingMs)}</b></div>
@@ -962,6 +966,190 @@ function renderRunResult() {
       <button class="btn btn-primary btn-block" data-action="run-done">Done</button>
     </section>`;
 }
+
+// ---------- runs and walks in the web version (iPhone) ----------
+// GPS and the motion sensor only work while the page is open, so the screen is kept awake and any time the
+// page was not running is reported as paused and earns nothing. The Android app never uses this path.
+function stopWebRunPolling() {
+  if (webRunTimer) clearInterval(webRunTimer);
+  webRunTimer = null;
+}
+
+function webRunStepsOk(d) {
+  return !!d && d.motion === 'granted' && d.motionSeen;
+}
+
+function renderWebRun() {
+  const active = webRun.active();
+  const back = `<button class="icon-btn" data-action="go" data-arg="${active ? 'home' : 'train'}" aria-label="Back">${icons.back}</button>`;
+  if (ui.runResult) { renderRunResult(); return; }
+  if (!webRun.supported()) {
+    screen.innerHTML = `
+      <header class="topbar">${back}<h1>Run or walk</h1><span></span></header>
+      <section class="card notice"><p>This browser cannot share your location. Open RepRank in Safari or Chrome to track runs and walks.</p></section>`;
+    return;
+  }
+  if (active) {
+    const live = webRun.running();
+    screen.innerHTML = `
+      <header class="topbar">${back}<h1>Run or walk</h1><span id="run-gps" class="pill ${live ? '' : 'pill-warn'}">${live ? 'Waiting for GPS' : 'Paused'}</span></header>
+      ${live ? '' : `<section class="card notice"><p><b>Tracking is paused.</b> RepRank was closed while you were tracking. Tap Resume to carry on. The time it was closed does not count.</p><button class="btn btn-primary btn-block" data-action="webrun-resume">Resume</button></section>`}
+      <section class="card run-live">
+        <div class="run-mode-row"><span id="run-mode" class="chip chip-gold">Starting</span></div>
+        <div class="run-km" id="run-km">0.00</div>
+        <div class="muted center">kilometres</div>
+        <div class="run-grid">
+          <div><span class="muted small">Time</span><b id="run-time">0:00</b></div>
+          <div><span class="muted small">Pace /km</span><b id="run-pace">-</b></div>
+          <div><span class="muted small">Steps</span><b id="run-steps">0</b></div>
+        </div>
+      </section>
+      <section class="card notice bad" id="run-warn" hidden><p id="run-warn-text"></p></section>
+      <section class="card notice" id="run-missed" hidden><p id="run-missed-text"></p></section>
+      <section class="card tip">${icons.shield}<p id="run-keep">Keep RepRank open with the screen on. Tracking pauses if you lock your phone or switch apps.</p></section>
+      ${live ? `<button class="btn btn-secondary btn-block" data-action="pocket-on">Pocket mode (dark screen)</button>` : ''}
+      <button class="btn btn-primary btn-block" data-action="run-finish">Finish</button>`;
+    pollWebRun();
+    if (!webRunTimer) webRunTimer = setInterval(pollWebRun, 1000);
+    return;
+  }
+  const d = getDay(state, today());
+  screen.innerHTML = `
+    <header class="topbar">${back}<h1>Run or walk</h1><span></span></header>
+    <section class="card">
+      <div class="row">${icons.gps}<b>GPS tracking</b></div>
+      <ul class="plain-list small" style="margin-top:10px">
+        <li>Running (faster than ${R.RUN_RULE.runMinKmh} km/h on average) earns 10 XP per km. Walking earns 5 XP per km.</li>
+        <li>Up to ${R.RUN_RULE.cap} XP a day from runs and walks. Today: ${d.byKind.run} XP.</li>
+        <li>Keep RepRank open with the screen on while you go. Pocket mode darkens the screen so you can carry the phone in a pocket or armband.</li>
+        <li>If you lock your phone or switch to another app, tracking pauses and that part does not count.</li>
+        <li>RepRank asks for Location and Motion. Motion counts your steps, so cycling, car, bus or train earns nothing.</li>
+        <li>Your route stays on your phone. Only distance, time and steps are sent to the leaderboard.</li>
+      </ul>
+    </section>
+    <button class="btn btn-primary btn-block" data-action="run-start">${icons.run} Start</button>`;
+}
+
+function pollWebRun() {
+  if (currentRoute().name !== 'run' || !webRun.active()) return;
+  const d = webRun.data();
+  if (!d) return;
+  const s = analyzeTrack(d.points, d.steps);
+  const km = formatKm(s.distanceM);
+  const time = formatDuration(Date.now() - d.startedAt);
+  const mode = s.distanceM < 20 ? 'Starting' : s.mode === 'run' ? 'Running' : 'Walking';
+  setText('run-km', km);
+  setText('run-time', time);
+  setText('run-pace', formatPace(s.distanceM, s.movingMs));
+  setText('run-steps', fmt(s.steps));
+  setText('run-mode', mode);
+  const live = webRun.running();
+  const g = live ? gpsStatus(s.lastFix) : { text: 'Paused', cls: 'warn' };
+  const el = document.getElementById('run-gps');
+  if (el) { el.textContent = g.text; el.className = `pill ${g.cls === 'ok' ? 'pill-good' : g.cls === 'warn' ? 'pill-warn' : ''}`; }
+
+  let warn = '';
+  if (d.gpsDenied) warn = 'Location is blocked, so distance cannot be measured. Allow location for this site, then reload RepRank.';
+  else if (live && d.motion !== 'granted') warn = 'Motion is off, so your steps cannot be checked and this will earn no XP.';
+  else if (live && !d.motionLive && Date.now() - d.startedAt > 8000) warn = 'No motion readings from your phone, so steps cannot be checked yet.';
+  const w = document.getElementById('run-warn');
+  if (w) { w.hidden = !warn; setText('run-warn-text', warn); }
+
+  const m = webRun.missed();
+  const mEl = document.getElementById('run-missed');
+  if (mEl) {
+    mEl.hidden = !m.count;
+    setText('run-missed-text', m.count ? `Paused ${m.count === 1 ? 'once' : `${m.count} times`} (phone locked or another app open). ${formatDuration(m.ms)} not counted.` : '');
+  }
+  if (live) {
+    setText('run-keep', d.wake === 'on'
+      ? 'The screen stays on while you track. Keep RepRank open: tracking pauses if you lock your phone or switch apps.'
+      : 'Your phone may lock the screen by itself, which pauses tracking. In Settings, Display and Brightness, set Auto-Lock to Never while you run.');
+  }
+  setText('pk-km', km);
+  setText('pk-time', time);
+  setText('pk-mode', mode);
+  setText('pk-warn', !live ? 'Paused' : g.text === 'Waiting for GPS' ? 'Waiting for GPS' : '');
+}
+
+async function startWebRunFlow() {
+  // Motion first: iPhones only show that prompt straight after a tap.
+  const motion = await webRun.requestMotion();
+  const loc = await webRun.requestLocation();
+  if (loc === 'denied') {
+    openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">RepRank needs your location to measure runs and walks. On iPhone: Settings, Privacy and Security, Location Services. Turn it on, and set Safari Websites (or Chrome) to While Using the App. Then reload RepRank and tap Allow.</p><button class="btn btn-primary btn-block" data-action="modal-close">OK</button></div>`);
+    return;
+  }
+  if (loc === 'unavailable') { toast('Could not get your location. Check that Location Services is on.', 'bad'); return; }
+  if (motion !== 'granted') {
+    ui.webRunMotion = motion;
+    openModal(`<div class="confirm"><h2>Motion is off</h2><p class="muted small">RepRank uses Motion to count your steps. That is how it tells running from cycling or riding in a vehicle. Without it, this run is saved to your history but earns no XP.</p><p class="muted small">To allow it, reload RepRank and tap Allow when asked. If you are not asked, clear this website's data in your browser settings and try again.</p><button class="btn btn-primary btn-block" data-action="webrun-start-anyway">Start without XP</button><button class="btn btn-ghost btn-block" data-action="modal-close">Cancel</button></div>`);
+    return;
+  }
+  beginWebRun(motion);
+}
+
+function beginWebRun(motion) {
+  webRun.start(motion);
+  vibrate(60);
+  renderRun();
+}
+
+function finishWebRun() {
+  webRun.stop();
+  const d = webRun.data();
+  const summary = analyzeTrack(d ? d.points : [], d ? d.steps : []);
+  stopWebRunPolling();
+  pocketOff();
+  const res = recordRun(summary, { hasSteps: webRunStepsOk(d), noStepsReason: 'no_motion' });
+  res.missed = webRun.missed();
+  webRun.clear();
+  ui.runResult = res;
+  renderRun();
+  refreshChrome();
+  if (res.levelAfter > res.levelBefore) showLevelUp(res.levelBefore, res.levelAfter);
+}
+
+// Pocket mode: a black screen (saves battery) that ignores taps; press and hold to unlock.
+let pocketHold = null;
+function pocketOn() {
+  if (document.getElementById('pocket')) return;
+  const el = document.createElement('div');
+  el.id = 'pocket';
+  el.className = 'pocket';
+  el.innerHTML = `
+    <div class="pocket-mid">
+      <div class="pocket-mode" id="pk-mode">Starting</div>
+      <div class="pocket-km" id="pk-km">0.00</div>
+      <div class="pocket-unit">km</div>
+      <div class="pocket-time" id="pk-time">0:00</div>
+      <div class="pocket-warn" id="pk-warn"></div>
+    </div>
+    <button class="pocket-hold" id="pk-hold" type="button"><span class="pocket-fill"></span><span class="pocket-label">Hold to unlock</span></button>`;
+  document.body.appendChild(el);
+  pollWebRun();
+}
+function pocketOff() {
+  if (pocketHold) { clearTimeout(pocketHold); pocketHold = null; }
+  const el = document.getElementById('pocket');
+  if (el) el.remove();
+}
+function pocketHoldEnd() {
+  if (pocketHold) { clearTimeout(pocketHold); pocketHold = null; }
+  const btn = document.getElementById('pk-hold');
+  if (btn) btn.classList.remove('holding');
+}
+document.addEventListener('pointerdown', (ev) => {
+  const btn = ev.target.closest && ev.target.closest('#pk-hold');
+  if (!btn) return;
+  ev.preventDefault();
+  btn.classList.add('holding');
+  if (pocketHold) clearTimeout(pocketHold);
+  pocketHold = setTimeout(() => { pocketHold = null; pocketOff(); vibrate(40); }, 1200);
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach((type) => document.addEventListener(type, (ev) => {
+  if (pocketHold && (type !== 'pointerleave' || (ev.target && ev.target.id === 'pk-hold'))) pocketHoldEnd();
+}, true));
 
 // ---------- leaderboard ----------
 async function loadBoard(board) {
@@ -1231,7 +1419,7 @@ function renderSettings() {
     </section>
     <section class="card">
       <h2>Privacy</h2>
-      <p class="small muted">Camera video is processed on your phone and never uploaded or saved. RepRank reads your step count, and uses GPS only while you track a run or walk; the route stays on your phone. The leaderboard shows your display name, colour, level and rank. Your workout numbers (reps, time, distance, steps) are sent to the RepRank server only when the online leaderboard is connected.</p>
+      <p class="small muted">Camera video is processed on your phone and never uploaded or saved. RepRank reads your step count, and uses GPS only while you track a run or walk; the route stays on your phone.${native.available ? '' : ' On iPhone, the motion sensor counts your steps during a run or walk.'} The leaderboard shows your display name, colour, level and rank. Your workout numbers (reps, time, distance, steps) are sent to the RepRank server only when the online leaderboard is connected.</p>
     </section>
     <section class="card">
       <h2>Delete my data</h2>
@@ -1366,11 +1554,14 @@ document.addEventListener('click', async (ev) => {
     }
     case 'steps-permission': requestSteps(); break;
     case 'app-settings': closeModal(); native.openAppSettings(); break;
-    case 'run-start': startRunFlow(); break;
+    case 'run-start': if (native.available) startRunFlow(); else startWebRunFlow(); break;
+    case 'webrun-start-anyway': closeModal(); beginWebRun(ui.webRunMotion || 'denied'); break;
+    case 'webrun-resume': webRun.resume().then(() => renderRun()); break;
+    case 'pocket-on': pocketOn(); break;
     case 'run-finish':
       openModal(`<div class="confirm"><h2>Finish?</h2><p class="muted small">Your run or walk will be saved.</p><button class="btn btn-primary btn-block" data-action="run-finish-confirm">Finish</button><button class="btn btn-ghost btn-block" data-action="modal-close">Keep going</button></div>`);
       break;
-    case 'run-finish-confirm': closeModal(); finishRun(); break;
+    case 'run-finish-confirm': closeModal(); if (native.available) finishRun(); else finishWebRun(); break;
     case 'run-done': ui.runResult = null; go('home'); break;
     case 'sync': sync(); break;
     case 'set-color': ui.settingsColor = arg; document.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('active', s.dataset.arg === arg)); break;
@@ -1453,6 +1644,7 @@ window.RepRankApp = {
   _pollSteps: () => pollSteps(),
   _sync: () => sync(),
   _pollRun: () => pollRun(),
+  _webRun: webRun,
 };
 
 // ---------- start ----------
@@ -1460,6 +1652,7 @@ if (!native.available && 'serviceWorker' in navigator && location.protocol === '
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 if (state.profile && native.available && native.runActive() && currentRoute().name === 'home') location.hash = '#/run';
+if (state.profile && !native.available && webRun.active() && currentRoute().name === 'home') location.hash = '#/run';
 render();
 native.on('steps', () => pollSteps()); // first sensor reading after the app opens
 pollSteps();
