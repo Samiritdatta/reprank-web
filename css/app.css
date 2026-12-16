@@ -447,7 +447,7 @@ input:focus, select:focus { border-color: var(--accent-2); box-shadow: 0 0 0 2px
 .price { display: inline-flex; align-items: center; gap: 4px; font-family: var(--display); font-weight: 700; font-size: 17px; color: var(--gold); }
 .price .ico { width: 16px; height: 16px; }
 .price s { color: var(--dim); font-size: 13px; margin-right: 2px; }
-.deal { color: #06070d; background: var(--good); font-family: var(--display); font-weight: 700; font-size: 10px; letter-spacing: 0.1em; padding: 1px 5px; border-radius: 2px; }
+.deal { white-space: nowrap; display: inline-block; vertical-align: 2px; color: #06070d; background: var(--good); font-family: var(--display); font-weight: 700; font-size: 10px; letter-spacing: 0.1em; padding: 1px 5px; border-radius: 2px; }
 .no-money { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--muted); }
 .no-money .ico { color: var(--good); width: 20px; height: 20px; }
 
