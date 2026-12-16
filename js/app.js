@@ -525,7 +525,7 @@ function renderTrain() {
   const d = getDay(state, today());
   screen.innerHTML = `
     <header class="topbar"><h1>Train</h1><div id="sync-pill">${syncPill()}</div></header>
-    <section class="card tip">${icons.train}<p>Put your phone on the floor about 2 metres away, side-on to you, so your whole body is in view.</p></section>
+    <section class="card tip">${icons.train}<p>Put your phone on the floor about 1.5 to 2 metres away, beside you or in front of you. Any honest rep counts, even a short one.</p></section>
     ${R.EXERCISE_IDS.map((id) => {
       const ex = R.EXERCISES[id];
       const earned = d.byKind[id];
@@ -559,7 +559,7 @@ const PLACEMENT_SVG = `<svg class="placement" viewBox="0 0 240 120" aria-hidden=
   <path d="M38 88 L150 72 M38 92 L150 104" stroke="#22d3ee" stroke-width="1.2" stroke-dasharray="4 4" opacity=".7"/>
   <circle cx="132" cy="66" r="7" fill="none" stroke="#eef1ff" stroke-width="2.5"/>
   <path d="M138 70 L214 86 M146 72 L146 96 M214 86 L216 100" stroke="#eef1ff" stroke-width="2.5" stroke-linecap="round"/>
-  <text x="86" y="118" fill="#9aa3c0" font-size="11" text-anchor="middle">about 2 m, side-on</text>
+  <text x="86" y="118" fill="#9aa3c0" font-size="11" text-anchor="middle">about 1.5 to 2 m away</text>
 </svg>`;
 
 function renderWorkout(kind) {
@@ -576,9 +576,9 @@ function renderWorkout(kind) {
         <header class="topbar"><button class="icon-btn" data-action="wk-exit" aria-label="Back">${icons.back}</button><h1>${ex.name}</h1><span></span></header>
         ${PLACEMENT_SVG}
         <ol class="steps-list">
-          <li>Put your phone on the floor, leaning on something, about 2 metres away.</li>
-          <li>Stand or lie side-on to the camera, with your whole body in view.</li>
-          <li>${kind === 'plank' ? 'Hold a straight plank. Time counts only while your body is straight.' : 'Do full reps. Half reps and bad form do not count.'}</li>
+          <li>Put your phone on the floor, leaning on something, about 1.5 to 2 metres away.</li>
+          <li>${kind === 'squat' ? 'Stand facing the camera or side-on to it.' : kind === 'situp' ? 'Lie with your side or your feet towards the camera.' : 'Get down with your side or your head towards the camera.'} ${kind === 'squat' ? 'Your whole body should be in view.' : 'Your feet do not need to be in view.'}</li>
+          <li>${kind === 'plank' ? 'Hold a plank, on your hands or forearms. Time counts while you hold it.' : kind === 'pushup' ? 'Knee and half push-ups count too. You hear a beep for every rep.' : 'Short reps count too. You hear a beep for every rep.'}</li>
         </ol>
         <div class="card tip small">${icons.shield}<p>Video stays on your phone. Only the ${ex.unit === 'seconds' ? 'time' : 'rep count'} is saved.</p></div>
         <button class="btn btn-primary btn-block" data-action="wk-camera">Start camera</button>
@@ -658,7 +658,7 @@ async function startCamera() {
     w.liveStart = performance.now();
     w.counter = new RepCounter(w.kind);
     setText('wk-status', 'Looking for you');
-    setText('wk-hint', 'Get your whole body in view');
+    setText('wk-hint', w.kind === 'squat' ? 'Get your whole body in view' : 'Get into view of the camera');
     loop();
   } catch (e) {
     console.warn(e);
@@ -766,7 +766,7 @@ function renderWorkoutResult() {
       <section class="workout-result">
         <div class="result-icon">${exerciseIcon(w.kind)}</div>
         <h1>No ${ex.unit} counted</h1>
-        <p class="muted">Make sure your whole body is in view, side-on to the camera, and do full ${ex.unit === 'seconds' ? 'planks' : 'reps'}.</p>
+        <p class="muted">${w.kind === 'plank' ? 'Make sure your shoulders and arms are in view and hold the plank.' : `Make sure ${w.kind === 'squat' ? 'your whole body is' : 'your shoulders are'} in view, and move up and down clearly.`} The lines on your body stay coloured while RepRank can follow you, and turn grey when it cannot.</p>
         <button class="btn btn-primary btn-block" data-action="wk-camera">Try again</button>
         <button class="btn btn-ghost btn-block" data-action="wk-exit">Done</button>
       </section>`;
