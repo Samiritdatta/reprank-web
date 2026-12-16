@@ -1,5 +1,6 @@
 // Local, on-phone storage. Everything works offline; the server is only needed for leaderboards.
-import { emptyDay } from './rules.js';
+import { emptyDay, levelFromXp } from './rules.js';
+import { defaultGame, normaliseGame, recordsFromHistory } from './game.js';
 
 const KEY = 'reprank.v1';
 const MAX_ACTIVITIES = 1500;
@@ -15,6 +16,7 @@ export function defaultState() {
     server: { url: '', key: '', playerId: null, secret: null, friendCode: null, registeredName: null, totalXp: null, lastSync: null, nameNote: null },
     settings: { vibrate: true, sound: true },
     bestStreak: 0,
+    game: defaultGame(), // game layer (game.js): class, stats, gear, coins, quests. Never affects XP.
   };
 }
 
@@ -43,6 +45,12 @@ export function loadState() {
     Object.entries(parsed.days || {}).forEach(([k, d]) => { s.days[k] = normaliseDay(d); });
     s.activities = Array.isArray(parsed.activities) ? parsed.activities : [];
     s.activities.forEach((a) => { a.inflight = false; });
+    s.game = normaliseGame(parsed.game, levelFromXp(s.totals.xp));
+    if (s.game.fresh) {
+      // Saved before the game layer existed: rebuild personal bests from the history.
+      s.game.records = recordsFromHistory(s.activities);
+    }
+    delete s.game.fresh;
     return s;
   } catch (e) {
     console.warn('Could not read saved data', e);

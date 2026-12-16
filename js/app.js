@@ -1,5 +1,9 @@
 // RepRank app: screens, game state, camera workouts, steps and leaderboard sync.
+// Version 2 adds the game layer (game.js): class, stats, skills, battles, dungeons, chests, gear, quests and the
+// world map. XP still comes only from real exercise; the game layer gives coins, looks and streak shields.
 import * as R from './rules.js';
+import * as G from './game.js';
+import { avatarSvg, itemArt } from './avatar.js';
 import { loadState, saveState, getDay, clearState, uuid } from './store.js';
 import { api, serverConfig } from './api.js';
 import { native } from './native.js';
@@ -10,7 +14,7 @@ import { icons, logo } from './icons.js';
 import { analyzeTrack, validateRun, runXp, formatDuration, formatPace, formatKm } from './run.js';
 import { webRun } from './webrun.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '2.0.0';
 const COLORS = ['#7c5cff', '#22d3ee', '#34d399', '#f59e0b', '#f43f5e', '#e879f9'];
 const NAME_RE = /^[A-Za-z0-9 _.-]{2,20}$/;
 const MANUAL_TYPES = [
@@ -40,7 +44,16 @@ const ui = {
   sync: 'idle',
   syncError: null,
   modal: null,
+  modalKind: null,
   runResult: null,
+  onboardClass: null,
+  pickClass: null,
+  skillBranch: 'push',
+  dgTier: 'normal',
+  questTab: 'story',
+  gearSlot: 'all',
+  lastLoot: null,
+  pendingRunDungeon: null,
 };
 let workout = null;
 let runView = null; // live GPS run: { startedAt, points, steps, fromP, fromS }
@@ -56,7 +69,8 @@ const toastRoot = document.getElementById('toast-root');
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('en-IN');
 const today = () => R.dayKey();
-const persist = () => saveState(state);
+let wiping = false; // set while deleting everything, so nothing is saved again before the reload
+const persist = () => { if (!wiping) saveState(state); };
 const level = () => R.levelFromXp(state.totals.xp);
 const rankIndex = () => R.rankIndexForLevel(level());
 const pct = (x) => `${Math.max(0, Math.min(100, x * 100)).toFixed(1)}%`;
@@ -75,6 +89,26 @@ function hexBadge(text, color, size = 64, cls = '') {
 function avatar(name, color, size = 40) {
   const initial = (String(name || '?').trim()[0] || '?').toUpperCase();
   return `<span class="avatar" style="width:${size}px;height:${size}px;background:${esc(color)};font-size:${Math.round(size * 0.45)}px">${esc(initial)}</span>`;
+}
+
+function heroPic(size = 64) {
+  return avatarSvg({ color: state.profile.color, equipped: state.game.equipped, classId: state.game.classId, size });
+}
+
+function coinText(n) {
+  return `<span class="price">${icons.coin}${fmt(n)}</span>`;
+}
+
+const RARITY_ICON = { coins: icons.coin, shield: icons.shield };
+
+function rewardChips(r) {
+  if (!r) return '';
+  const out = [];
+  if (r.coins) out.push(`<span class="chip chip-gold">${icons.coin}${fmt(r.coins)} coins</span>`);
+  if (r.chest) out.push(`<span class="chip" style="color:${G.CHESTS[r.chest].color};border-color:${G.CHESTS[r.chest].color}88">${icons.chest}${G.CHESTS[r.chest].name}</span>`);
+  if (r.item) { const it = G.itemById(r.item); out.push(`<span class="chip" style="color:${G.RARITY[it.rarity].color};border-color:${G.RARITY[it.rarity].color}88">${icons.gem}${esc(it.name)}</span>`); }
+  if (r.title) out.push(`<span class="chip chip-violet">${icons.crown}Title</span>`);
+  return out.join('');
 }
 
 function rankChip(lvl) {
@@ -96,13 +130,15 @@ function toast(msg, kind = '') {
   setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); }, 2600);
 }
 
-function openModal(html) {
+function openModal(html, kind = null) {
   ui.modal = html;
+  ui.modalKind = kind;
   modalRoot.innerHTML = `<div class="modal-backdrop" data-action="modal-backdrop"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
 }
 
 function closeModal() {
   ui.modal = null;
+  ui.modalKind = null;
   modalRoot.innerHTML = '';
 }
 
@@ -126,8 +162,15 @@ function vibrate(ms) {
 }
 
 // ---------- game state ----------
-function questDaySet() {
+function realQuestDays() {
   return new Set(Object.entries(state.days).filter(([, d]) => d.questDone).map(([k]) => k));
+}
+
+// Days with the daily quest done, plus days saved by a streak shield.
+function questDaySet() {
+  const set = realQuestDays();
+  state.game.shieldDays.forEach((k) => set.add(k));
+  return set;
 }
 
 function currentStreak() {
@@ -155,6 +198,7 @@ function checkQuest(key) {
   const xp = applyXp(d, 'quest', R.QUEST_BONUS_XP);
   const act = { id: uuid(), day: key, at: Date.now(), kind: 'quest', amount: 1, durationMs: 0, confidence: 1, xp, reason: xp < R.QUEST_BONUS_XP ? 'capped' : null, synced: false };
   state.activities.push(act);
+  act.reward = G.grantQuestReward(state.game, key);
   updateBestStreak();
   return act;
 }
@@ -172,6 +216,7 @@ function recordSet(kind, amount, durationMs, confidence) {
     raw = R.rawXp(kind, amount);
     xp = applyXp(d, kind, raw);
     if (xp < raw) reason = 'capped';
+    G.noteSet(state.game, kind, amount);
   }
   const act = { id: uuid(), day: key, at: Date.now(), kind, amount, durationMs: Math.round(durationMs), confidence, xp, reason, synced: false };
   if (amount > 0) state.activities.push(act);
@@ -199,7 +244,8 @@ function recordSteps(delta) {
   const quest = checkQuest(key);
   persist();
   if (level() > before) showLevelUp(before, level());
-  else if (quest) toast(`Daily quest complete. +${quest.xp} XP`, 'good');
+  else if (quest) questToast(quest);
+  settleGame();
   syncSoon(4000);
 }
 
@@ -227,6 +273,7 @@ function recordRun(summary, opts = {}) {
     xp = applyXp(d, 'run', raw);
     if (xp < raw) reason = 'capped';
     d.runMeters = (d.runMeters || 0) + summary.distanceM;
+    G.noteRun(state.game, summary.distanceM, summary.movingMs);
   }
   const act = { id: uuid(), day: key, at: Date.now(), kind: 'run', mode: summary.mode, amount: summary.distanceM, durationMs: summary.movingMs, steps: summary.steps, confidence: 1, xp, reason, synced: false };
   if (summary.distanceM > 0 || summary.steps > 0) state.activities.push(act);
@@ -242,6 +289,44 @@ function addManual(typeId, amount, note) {
     amount: Math.max(0, Math.round(amount)), note: String(note || '').slice(0, 40), durationMs: 0, confidence: 0, xp: 0, reason: 'manual', synced: true,
   });
   persist();
+}
+
+function questToast(quest) {
+  const r = quest.reward;
+  toast(`Daily quest complete. +${quest.xp} XP${r ? `, +${r.coins} coins and a bronze chest` : ''}`, 'good');
+}
+
+// Rewards that follow from progress: level rewards, streak shields, achievements. Safe to call often.
+// Never changes XP.
+function settleGame({ quiet = false } = {}) {
+  const g = state.game;
+  const shields = G.applyShields(g, realQuestDays(), today());
+  updateBestStreak();
+  const lv = G.grantLevelRewards(g, level());
+  const c = G.context(state, level(), today(), Math.max(state.bestStreak, currentStreak().streak));
+  const fresh = G.checkAchievements(c);
+  persist();
+  if (!quiet) {
+    if (shields.length) toast(`A streak shield saved your streak (${shields.length} used)`, 'good');
+    if (lv.length) toast(`Level rewards: +${fmt(lv.reduce((t, r) => t + r.coins, 0))} coins and ${lv.length === 1 ? 'a chest' : `${lv.length} chests`}`, 'gold');
+    fresh.slice(-2).forEach((a) => toast(`Achievement unlocked: ${a.name}. +${G.ACH_COINS[a.rarity]} coins`, 'gold'));
+  }
+  return { shields, lv, fresh };
+}
+
+// Counts for the little red dots: things waiting to be claimed or spent.
+function alerts() {
+  const g = state.game;
+  const lvl = level();
+  const c = G.context(state, lvl, today(), Math.max(state.bestStreak, currentStreak().streak));
+  const quests = G.chapters(c).filter((x) => x.complete && !x.claimed).length
+    + G.weekly(c).filter((x) => x.done && !x.claimed).length
+    + G.side(c).filter((x) => x.done && !x.claimed).length;
+  const stats = G.stats(state, lvl).unspent;
+  const skills = G.SKILLS.filter((sk) => G.skillStatus(state, lvl, sk.id).state === 'ready').length;
+  const zones = G.mapProgress(state).claimable.length;
+  const trials = G.TRIALS.filter((t) => { const st = G.trialStatus(state, lvl, t.rank); return st.passed && !st.claimed; }).length;
+  return { quests, stats, skills, zones, trials, chests: g.pending.length, hero: (stats > 0 ? 1 : 0) + skills + trials + (g.classId ? 0 : 1) };
 }
 
 // ---------- server sync ----------
@@ -352,11 +437,21 @@ function go(path) {
 }
 
 const TABS = [
-  { id: 'home', label: 'Home', icon: icons.home },
-  { id: 'train', label: 'Train', icon: icons.train },
+  { id: 'home', label: 'Hub', icon: icons.hex },
+  { id: 'quests', label: 'Quests', icon: icons.scroll },
+  { id: 'dungeons', label: 'Dungeons', icon: icons.dungeon },
+  { id: 'hero', label: 'Hero', icon: icons.sword },
   { id: 'board', label: 'Ranks', icon: icons.board },
-  { id: 'profile', label: 'Profile', icon: icons.profile },
 ];
+// Screens that belong to the Hero tab (also where the Android back button returns to).
+const HERO_SCREENS = ['profile', 'settings', 'history', 'log', 'rules', 'class', 'skills', 'gear', 'achievements', 'trials'];
+
+function tabFor(name) {
+  if (HERO_SCREENS.includes(name) || name === 'hero') return 'hero';
+  if (name === 'dungeon' || name === 'dungeons') return 'dungeons';
+  if (name === 'quests' || name === 'board') return name;
+  return 'home';
+}
 
 function refreshChrome() {
   const { name } = currentRoute();
@@ -364,25 +459,37 @@ function refreshChrome() {
   tabbar.hidden = !showTabs;
   document.body.classList.toggle('with-tabs', showTabs);
   if (showTabs) {
-    const active = ['settings', 'history', 'log', 'rules'].includes(name) ? 'profile' : name === 'run' ? 'train' : name;
-    tabbar.innerHTML = TABS.map((t) => `<button class="tab ${active === t.id ? 'active' : ''}" data-action="go" data-arg="${t.id}">${t.icon}<span>${t.label}</span></button>`).join('');
+    const active = tabFor(name);
+    const al = alerts();
+    const dot = { quests: al.quests, hero: al.hero };
+    tabbar.innerHTML = TABS.map((t) => `<button class="tab ${active === t.id ? 'active' : ''}" data-action="go" data-arg="${t.id}">${t.icon}<span>${t.label}</span>${dot[t.id] ? '<i class="dot"></i>' : ''}</button>`).join('');
   }
   const pill = document.getElementById('sync-pill');
   if (pill) pill.innerHTML = syncPill();
 }
 
+let lastRoute = '';
 function render() {
   if (!state.profile) { renderOnboarding(); refreshChrome(); return; }
   const { name, arg } = currentRoute();
+  const routeKey = `${name}/${arg || ''}`;
+  const moved = routeKey !== lastRoute;
+  lastRoute = routeKey;
+  if (moved && ui.modalKind === 'quest') closeModal(); // the daily quest pop-up belongs to the hub
   if (workout && name !== 'workout') endWorkoutQuietly();
-  if (name !== 'run') { ui.runResult = null; stopRunPolling(); stopWebRunPolling(); pocketOff(); }
+  if (name !== 'run') { ui.runResult = null; stopRunPolling(); stopWebRunPolling(); pocketOff(); if (!native.runActive() && !webRun.active()) ui.pendingRunDungeon = null; }
+  if (name !== 'home') stopHubTimer();
+  if (name !== 'chest') ui.lastLoot = null;
   const view = {
-    home: renderHome, train: renderTrain, workout: renderWorkout, board: renderBoard, profile: renderProfile,
+    home: renderHub, train: renderTrain, workout: renderWorkout, board: renderBoard, profile: renderHero, hero: renderHero,
     settings: renderSettings, history: renderHistory, log: renderLog, rules: renderRules, run: renderRun,
-  }[name] || renderHome;
+    quests: renderQuests, dungeons: renderDungeons, dungeon: renderDungeonBrief, class: renderClass, skills: renderSkills,
+    gear: renderGear, shop: renderShop, chest: renderChest, achievements: renderAchievements, map: renderMap,
+    trials: renderTrials, social: renderSocial,
+  }[name] || renderHub;
   view(arg);
   refreshChrome();
-  if (name !== 'workout') window.scrollTo(0, 0);
+  if (name !== 'workout' && moved) window.scrollTo(0, 0);
 }
 
 // ---------- onboarding ----------
@@ -415,7 +522,7 @@ function renderOnboarding() {
         <p class="error" id="name-error"></p>
         <button class="btn btn-primary btn-block" data-action="onboard-name">Continue</button>
       </section>`;
-  } else {
+  } else if (step === 3) {
     const canSteps = stepsSupported();
     screen.innerHTML = `
       <section class="onboard">
@@ -427,13 +534,44 @@ function renderOnboarding() {
           <li>${icons.board}<span>The leaderboard shows your display name, colour, level and rank only.</span></li>
         </ul>
         ${canSteps ? '<button class="btn btn-secondary btn-block" data-action="onboard-steps">Allow step counting</button>' : ''}
+        <button class="btn btn-primary btn-block" data-action="onboard-class">Continue</button>
+      </section>`;
+  } else {
+    screen.innerHTML = `
+      <section class="onboard">
+        <div class="steps-dots"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div>
+        <h1>Choose your class</h1>
+        <p class="muted">Your class gives a bonus in battles. All classes earn XP the same way, and you can change class once a week.</p>
+        ${classCards(ui.onboardClass, 'onboard-pick-class')}
+        <p class="error" id="class-error"></p>
         <button class="btn btn-primary btn-block" data-action="onboard-finish">Start training</button>
       </section>`;
   }
 }
 
+function classCards(picked, action) {
+  return G.CLASS_IDS.map((id) => {
+    const c = G.CLASSES[id];
+    return `<button class="class-card ${picked === id ? 'picked' : ''}" data-action="${action}" data-arg="${id}" style="${picked === id ? `border-color:${c.color};box-shadow:0 0 22px ${c.color}44` : ''}">
+      <div class="row-between"><h3 style="color:${c.color}">${c.name}</h3>${picked === id ? `<span class="chip chip-gold">${icons.check}Chosen</span>` : ''}</div>
+      <div class="tiny muted">${esc(c.role)}</div>
+      <div class="class-bars">${Object.entries(c.bars).map(([k, v]) => `<span>${k}</span><div class="bar"><div class="bar-fill" style="width:${v}%;background:${c.color}"></div></div>`).join('')}</div>
+      <div class="class-skill"><b>${esc(c.skill)}:</b> ${esc(c.skillText)}</div>
+    </button>`;
+  }).join('');
+}
+
 function finishOnboarding() {
+  if (!ui.onboardClass) {
+    const err = document.getElementById('class-error');
+    if (err) err.textContent = 'Pick a class to start. You can change it later.';
+    return;
+  }
   state.profile = { name: ui.draftName, color: ui.draftColor, createdAt: Date.now() };
+  G.setClass(state.game, ui.onboardClass);
+  state.game.welcomed = true;
+  state.game.levelRewarded = level();
+  G.addChest(state.game, 'bronze', 'Welcome chest');
   persist();
   location.hash = '#/home';
   render();
@@ -475,57 +613,154 @@ function iosInstallTip() {
   return `<section class="card notice"><p><b>Add RepRank to your Home Screen.</b> ${how} It then opens full screen like an app.</p><button class="btn btn-ghost" data-action="dismiss-ios-tip">OK</button></section>`;
 }
 
-function renderHome() {
+// ---------- hub ----------
+let hubTimer = null;
+function stopHubTimer() {
+  if (hubTimer) clearInterval(hubTimer);
+  hubTimer = null;
+}
+
+function untilMidnight() {
+  const now = new Date();
+  const end = new Date(now);
+  end.setHours(24, 0, 0, 0);
+  const s = Math.max(0, Math.floor((end - now) / 1000));
+  return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function gameContext() {
+  return G.context(state, level(), today(), Math.max(state.bestStreak, currentStreak().streak));
+}
+
+function questRows(q) {
+  return q.tasks.map((t) => {
+    const done = t.done >= t.target;
+    return `<div class="q-row ${done ? 'done' : ''}"><div><div class="row-between"><span>${t.label}</span><span class="muted num">${fmt(Math.min(t.done, t.target))} / ${fmt(t.target)}</span></div>${bar(t.done / t.target, done ? 'good thin' : 'thin')}</div><span class="q-xp">${done ? 'CLEAR' : `${fmt(t.target - t.done)} left`}</span></div>`;
+  }).join('');
+}
+
+const QUEST_REWARD_TEXT = `+${R.QUEST_BONUS_XP} XP · ${G.QUEST_COINS} coins · Bronze chest`;
+
+function suggestedDungeon() {
+  const lvl = level();
+  const open = G.DUNGEONS.filter((d) => G.dungeonUnlocked(d, lvl));
+  return open.find((d) => !state.game.dungeons[d.id]) || open[open.length - 1] || G.DUNGEONS[0];
+}
+
+function keyIcons(left) {
+  return `<span class="keys">${[0, 1, 2].map((i) => icons.key.replace('class="ico"', `class="ico ${i < left ? '' : 'used'}"`)).join('')}</span>`;
+}
+
+function renderHub() {
+  settleGame();
+  const g = state.game;
   const d = getDay(state, today());
   const lp = R.levelProgress(state.totals.xp);
   const rIdx = R.rankIndexForLevel(lp.level);
   const rank = R.RANKS[rIdx];
   const q = R.questProgress(d, rIdx);
   const streak = currentStreak();
+  const al = alerts();
+  const cls = G.CLASSES[g.classId];
+  const title = G.titleName(state);
+  const c = gameContext();
+  const chList = G.chapters(c);
+  const ch = chList.find((x) => !x.claimed);
+  const chNo = ch ? chList.indexOf(ch) + 1 : 0;
+  const dg = suggestedDungeon();
+  const keys = G.keysLeft(g, today());
   const note = state.server.nameNote
     ? `<section class="card notice"><p>${esc(state.server.nameNote)}</p><button class="btn btn-ghost" data-action="dismiss-note">OK</button></section>` : '';
   const flagged = state.server.flagged
     ? `<section class="card notice bad"><p>Your account is hidden from leaderboards while it is reviewed. You can keep training; your XP is kept.</p></section>` : '';
+  const runOn = native.available ? native.runActive() : webRun.active();
+  const tile = (route, icon, label, dot = 0, extra = '') => `<button class="menu-tile ${extra}" data-action="go" data-arg="${route}">${icon}<span>${label}</span>${dot ? `<i class="dot">${dot}</i>` : ''}</button>`;
+  const needed = new Set(q.tasks.filter((t) => t.done < t.target).map((t) => t.id));
   screen.innerHTML = `
-    <header class="topbar"><div class="brand">${logo(26)}<span>RepRank</span></div><div id="sync-pill">${syncPill()}</div></header>
+    <header class="topbar"><div class="brand">${logo(24)}<span>RepRank</span></div><div id="sync-pill">${syncPill()}</div></header>
     ${note}${flagged}${iosInstallTip()}
-    ${(native.available ? native.runActive() : webRun.active()) ? `<section class="card notice run-banner"><div class="row-between"><div class="row">${icons.run}<b>Run in progress</b></div><button class="btn btn-primary btn-small" data-action="go" data-arg="run">Open</button></div></section>` : ''}
-    <section class="card hero">
-      <div class="hero-row">
-        ${hexBadge(lp.level, rank.color, 76, 'hero-badge')}
-        <div class="hero-text">
-          <div class="muted small">${esc(state.profile.name)}</div>
-          <div class="rank-name" style="color:${rank.color}">${rank.name}</div>
-          <div class="small">Level ${lp.level}</div>
-        </div>
+    ${runOn ? `<section class="card notice run-banner"><div class="row-between"><div class="row">${icons.run}<b>Run in progress</b></div><button class="btn btn-primary btn-small" data-action="go" data-arg="run">Open</button></div></section>` : ''}
+    <section class="hud hero">
+      <button class="hud-pic" data-action="go" data-arg="hero" aria-label="Your hero">${heroPic(64)}<span class="hud-lvl">${lp.level}</span></button>
+      <div class="hud-info">
+        <div class="hud-name"><span class="dsp">${esc(state.profile.name)}</span>${rankChip(lp.level)}</div>
+        <div class="hud-sub">${cls ? `<span style="color:${cls.color}">${cls.name}</span>` : 'No class yet'}${title ? ` · ${esc(title)}` : ''} · Today ${d.xp} / ${R.DAILY_XP_CAP} XP</div>
+        ${bar(lp.pct, 'xp')}
+        <div class="hud-xp"><span class="muted">XP ${fmt(lp.into)} / ${fmt(lp.need)}</span><span class="gold-text">${fmt(lp.toNext)} to Lv ${lp.level + 1}</span></div>
       </div>
-      ${bar(lp.pct, 'xp')}
-      <div class="row-between small"><span>${fmt(lp.into)} / ${fmt(lp.need)} XP</span><span class="muted">${fmt(lp.toNext)} XP to level ${lp.level + 1}</span></div>
     </section>
-    <section class="grid2">
-      <div class="card stat"><div class="stat-label">Today</div><div class="stat-value">${d.xp}<span class="stat-unit"> / ${R.DAILY_XP_CAP} XP</span></div>${bar(d.xp / R.DAILY_XP_CAP, 'gold')}</div>
-      <div class="card stat"><div class="stat-label">${icons.fire} Streak</div><div class="stat-value">${streak.streak}<span class="stat-unit"> ${streak.streak === 1 ? 'day' : 'days'}</span></div><div class="tiny muted">${streak.freezeUsedThisWeek ? 'Rest day used this week' : '1 rest day left this week'}</div></div>
-    </section>
+    <div class="res-row">
+      <button class="res res-coin" data-action="go" data-arg="shop">${icons.coin}<span class="res-val"><b>${fmt(g.coins)}</b><span>coins</span></span></button>
+      <div class="res res-fire">${icons.fire}<span class="res-val"><b>${streak.streak}</b><span>day streak</span></span></div>
+      <button class="res res-shield" data-action="go" data-arg="shop">${icons.shield}<span class="res-val"><b>${g.shields}</b><span>shields</span></span></button>
+    </div>
+    ${g.classId ? '' : `<button class="card feature gold" data-action="go" data-arg="class"><span class="feature-ic">${icons.sword}</span><span class="grow"><span class="chapter-no">New</span><h3>Choose your class</h3><span class="tiny muted">Striker, Runner or Guardian. It sets your battle bonus.</span></span></button>`}
     <section class="card quest ${d.questDone ? 'done' : ''}">
-      <div class="row-between"><h2>${icons.quest} Daily quest</h2><span class="chip ${d.questDone ? 'chip-good' : 'chip-gold'}">${d.questDone ? 'Done' : `+${R.QUEST_BONUS_XP} XP`}</span></div>
-      <div class="tiny muted">${rank.name} quest. Resets at midnight.</div>
-      ${q.tasks.map((t) => `<div class="task"><div class="row-between small"><span>${t.label}</span><span>${fmt(t.done)} / ${fmt(t.target)}</span></div>${bar(t.done / t.target, t.done >= t.target ? 'good' : '')}</div>`).join('')}
-      ${d.questDone ? '' : '<button class="btn btn-primary btn-block" data-action="go" data-arg="train">Train now</button>'}
+      <div class="row-between"><h2 style="margin:0">Daily quest</h2>${d.questDone ? '<span class="chip chip-good">Cleared</span>' : `<span class="timer">${icons.clock}<span id="hub-timer">${untilMidnight()}</span></span>`}</div>
+      ${questRows(q)}
+      <div class="q-foot"><span class="muted">${d.questDone ? 'Reward collected' : `${rank.name} quest · clear all for the bonus`}</span><b>${QUEST_REWARD_TEXT}</b></div>
     </section>
-    ${stepsCard(d)}
-    <section class="card">
-      <h2>Quick start</h2>
-      <div class="quick">${R.EXERCISE_IDS.map((id) => `<button class="quick-btn" data-action="start" data-arg="${id}">${exerciseIcon(id)}<span>${R.EXERCISES[id].name}</span></button>`).join('')}</div>
-      <button class="btn btn-secondary btn-block" data-action="go" data-arg="run">${icons.run} Run or walk (GPS)</button>
-    </section>`;
+    ${ch ? `<button class="card feature gold" data-action="go" data-arg="quests"><span class="feature-ic">${icons.scroll}</span><span class="grow"><span class="chapter-no">Story · chapter ${chNo}${ch.complete ? ' · reward ready' : ''}</span><h3>${esc(ch.name)}</h3>${bar(ch.done / ch.stepsList.length, 'gold thin')}<span class="tiny muted">${ch.done} of ${ch.stepsList.length} steps done</span></span></button>` : ''}
+    <button class="card feature red" data-action="go" data-arg="dungeon/${dg.id}">
+      <span class="feature-ic">${icons.skull}</span>
+      <span class="grow"><span class="hd" style="color:#fb7185;font-size:11px">Dungeon · ${keys}/${G.KEYS_PER_DAY} keys</span><h3>${esc(dg.name)}</h3><span class="tiny muted">${esc(G.dungeonGoal(dg))}</span></span>
+      <span class="btn btn-red btn-small">Enter</span>
+    </button>
+    <div class="menu-grid">
+      ${tile('dungeons', icons.dungeon, 'Dungeons')}
+      ${tile('map', icons.map, 'World map', al.zones)}
+      ${tile('chest', icons.chest, 'Chests', al.chests)}
+      ${tile('shop', icons.bag, 'Shop')}
+      ${tile('gear', icons.gem, 'Gear')}
+      ${tile('skills', icons.tree, 'Skills', al.skills)}
+      ${tile('trials', icons.crown, 'Trials', al.trials)}
+      ${tile('social', icons.users, 'Social', 0, 'soon')}
+    </div>
+    <div class="section-title"><h2>Train · skill bar</h2><a href="#/train" class="tiny">All training</a></div>
+    <div class="skillbar">
+      ${R.EXERCISE_IDS.map((id) => `<button class="skill-slot ${needed.has(id) ? 'hot' : ''}" data-action="start" data-arg="${id}" style="color:${{ pushup: '#ffc857', squat: '#22d3ee', situp: '#a78bfa', plank: '#34d399' }[id]}">${exerciseIcon(id)}<span style="color:var(--text)">${R.EXERCISES[id].single.replace(/^./, (x) => x.toUpperCase())}</span></button>`).join('')}
+      <button class="skill-slot" data-action="go" data-arg="run" style="color:#fb923c">${icons.run}<span style="color:var(--text)">Run</span></button>
+    </div>
+    ${stepsCard(d)}`;
+  stopHubTimer();
+  hubTimer = setInterval(() => {
+    if (currentRoute().name !== 'home') { stopHubTimer(); return; }
+    if (getDay(state, today()) !== d && !ui.modal) { render(); return; } // a new day
+    setText('hub-timer', untilMidnight());
+  }, 1000);
+  if (ui.showWelcome && !ui.modal) {
+    ui.showWelcome = false;
+    openModal(`
+      <div class="levelup">
+        <div class="lu-burst"></div>
+        <div class="sys-head">${icons.info} System update</div>
+        <div class="lu-label" style="font-size:30px">RepRank 2.0</div>
+        <p class="small muted">Your training is now a game. Choose a class, raise your stats, clear dungeons, open chests and collect gear. Your XP, level and history are unchanged, and XP still comes only from real exercise.</p>
+        <div class="lu-rewards"><div>${icons.coin}+100 coins</div><div>${icons.chest}Bronze chest</div></div>
+        <button class="btn btn-primary btn-block" data-action="welcome-go">${g.classId ? 'Open the hub' : 'Choose your class'}</button>
+      </div>`, 'welcome');
+  } else if (g.questPopupDay !== today() && !d.questDone && !ui.modal) {
+    g.questPopupDay = today();
+    persist();
+    openModal(`
+      <div class="daily-pop">
+        <div class="sys-head">${icons.info} System notice</div>
+        <h1>Daily quest has arrived</h1>
+        <p class="center muted small">${rank.name} training · resets at midnight</p>
+        ${questRows(q)}
+        <div class="q-foot"><span class="muted">Reward</span><b>${QUEST_REWARD_TEXT}</b></div>
+        <p class="tiny muted center" style="margin:10px 0 0">Miss a day and your streak breaks, unless your weekly rest day or a streak shield covers it.</p>
+        <button class="btn btn-primary btn-block" data-action="modal-close">Accept</button>
+      </div>`, 'quest');
+  }
 }
 
 // ---------- train ----------
 function renderTrain() {
   const d = getDay(state, today());
   screen.innerHTML = `
-    <header class="topbar"><h1>Train</h1><div id="sync-pill">${syncPill()}</div></header>
-    <section class="card tip">${icons.train}<p>Put your phone on the floor about 1.5 to 2 metres away, beside you or in front of you. Any honest rep counts, even a short one.</p></section>
+    <header class="topbar"><button class="icon-btn" data-action="go" data-arg="home" aria-label="Back">${icons.back}</button><h1>Training grounds</h1><div id="sync-pill">${syncPill()}</div></header>
+    <section class="card tip">${icons.sword}<p>Every set is a battle: each rep hits a monster, and every monster you defeat drops ${G.FREE_KILL_COINS} coins (up to ${G.FREE_KILLS_PER_DAY} a day). Put your phone on the floor about 1.5 to 2 metres away. Any honest rep counts, even a short one.</p></section>
     ${R.EXERCISE_IDS.map((id) => {
       const ex = R.EXERCISES[id];
       const earned = d.byKind[id];
@@ -570,10 +805,12 @@ function renderWorkout(kind) {
   }
   const ex = R.EXERCISES[kind];
   const w = workout;
+  const dg = w.dungeon;
   if (w.phase === 'setup') {
     screen.innerHTML = `
       <section class="workout-setup">
-        <header class="topbar"><button class="icon-btn" data-action="wk-exit" aria-label="Back">${icons.back}</button><h1>${ex.name}</h1><span></span></header>
+        <header class="topbar"><button class="icon-btn" data-action="wk-exit" aria-label="Back">${icons.back}</button><h1>${dg ? esc(dg.name) : ex.name}</h1><span></span></header>
+        ${dg ? `<section class="card red"><div class="feature"><span class="feature-ic" style="color:${dg.color}">${icons.skull}</span><span class="grow"><span class="hd" style="color:#fb7185;font-size:11px">Boss: ${esc(dg.boss)}</span><h3>${esc(G.dungeonGoal(dg))}</h3><span class="tiny muted">The timer starts when the camera first sees you. Starting the camera uses 1 key.</span></span></div></section>` : ''}
         ${PLACEMENT_SVG}
         <ol class="steps-list">
           <li>Put your phone on the floor, leaning on something, about 1.5 to 2 metres away.</li>
@@ -581,7 +818,8 @@ function renderWorkout(kind) {
           <li>${kind === 'plank' ? 'Hold a plank, on your hands or forearms. Time counts while you hold it.' : kind === 'pushup' ? 'Knee and half push-ups count too. You hear a beep for every rep.' : 'Short reps count too. You hear a beep for every rep.'}</li>
         </ol>
         <div class="card tip small">${icons.shield}<p>Video stays on your phone. Only the ${ex.unit === 'seconds' ? 'time' : 'rep count'} is saved.</p></div>
-        <button class="btn btn-primary btn-block" data-action="wk-camera">Start camera</button>
+        ${dg && G.keysLeft(state.game, today()) <= 0 && !w.keyUsed ? '<p class="error">No keys left today. Keys refill at midnight.</p>' : ''}
+        <button class="btn btn-primary btn-block" data-action="wk-camera" ${dg && G.keysLeft(state.game, today()) <= 0 && !w.keyUsed ? 'disabled' : ''}>Start camera</button>
       </section>`;
     return;
   }
@@ -598,29 +836,104 @@ function renderWorkout(kind) {
     return;
   }
   // loading or live
+  const b = w.battle;
+  const en = b ? b.enemy : { name: dg ? dg.boss : 'Training Dummy', hp: 1, maxHp: 1 };
   screen.innerHTML = `
-    <section class="workout-live">
+    <section class="workout-live battle">
       <div class="wk-stage">
         <video id="wk-video" class="${w.facing === 'user' ? 'mirror' : ''}" playsinline muted autoplay></video>
         <canvas id="wk-canvas" class="${w.facing === 'user' ? 'mirror' : ''}"></canvas>
         <div class="wk-top">
           <button class="icon-btn glass" data-action="wk-finish" aria-label="Finish">${icons.close}</button>
-          <div class="wk-title glass">${ex.name}</div>
+          <div class="wk-title glass">${dg ? esc(dg.name) : ex.name}</div>
           <button class="icon-btn glass" data-action="wk-flip" aria-label="Switch camera">${icons.flip}</button>
         </div>
-        <div class="wk-counter glass"><div id="wk-amount" class="wk-amount">0</div><div class="wk-unit">${ex.unit}</div></div>
+        <div class="bt-enemy glass">
+          <div class="bt-enemy-row"><span class="bt-enemy-name" id="bt-name">${esc(en.name)}</span><span class="bt-hp" id="bt-hp">${dg ? `0 / ${dg.target} ${kind === 'plank' ? 's' : ''}` : `${fmt(en.hp)} HP`}</span></div>
+          <div class="bar red"><div class="bar-fill" id="bt-hpbar" style="width:${pct(en.hp / en.maxHp)}"></div></div>
+        </div>
+        <div class="bt-side">
+          ${dg ? `<div class="bt-timer glass" id="bt-timer">${formatDuration(dg.limitSec * 1000)}</div>` : ''}
+          <div class="bt-combo glass"><b id="bt-combo">0</b><span>combo</span></div>
+          <div class="bt-power glass" id="bt-power"><span>Power</span><div class="bar"><div class="bar-fill" id="bt-powerbar" style="width:0%"></div></div></div>
+        </div>
+        <div class="bt-pops" id="bt-pops"></div>
+        <div class="wk-counter glass bt"><div id="wk-amount" class="wk-amount">0</div><div class="wk-unit">${ex.unit}</div></div>
         <div id="wk-status" class="wk-status glass">${w.phase === 'loading' ? 'Loading body tracker' : 'Looking for you'}</div>
         <div id="wk-hint" class="wk-hint glass">${w.phase === 'loading' ? 'This takes a few seconds the first time.' : ''}</div>
       </div>
       <div class="wk-bottom">
-        <div class="wk-meta"><span id="wk-timer">0:00</span><span id="wk-xp" class="gold-text">+0 XP</span></div>
+        <div class="wk-meta"><span id="wk-timer">0:00</span><span id="wk-kills" class="muted">${dg ? '' : '0 defeated'}</span><span id="wk-xp" class="gold-text">+0 XP</span></div>
         <button class="btn btn-primary btn-block" data-action="wk-finish">Finish set</button>
       </div>
     </section>`;
 }
 
+function newBattle(w) {
+  const lvl = level();
+  const perRep = G.damagePerRep(state, lvl, w.kind);
+  const cls = G.CLASSES[state.game.classId];
+  const critEvery = cls ? cls.critEvery : 10;
+  const enemy = w.dungeon
+    ? { name: w.dungeon.boss, level: lvl, maxHp: perRep * w.dungeon.target, hp: perRep * w.dungeon.target }
+    : G.freeEnemy(lvl, w.kind, perRep, 0);
+  return new G.Battle({ kind: w.kind, perRep, enemy, critEvery });
+}
+
+function popDamage(text, kind) {
+  const box = document.getElementById('bt-pops');
+  if (!box) return;
+  while (box.children.length > 5) box.firstChild.remove();
+  const el = document.createElement('div');
+  el.className = `pop ${kind}`;
+  el.textContent = text;
+  el.style.left = `${38 + Math.random() * 24}%`;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 950);
+}
+
+function showHits(w, hits) {
+  for (const h of hits) {
+    popDamage(h.kind === 'power' ? `POWER ${h.dmg}` : h.kind === 'crit' ? `CRIT ${h.dmg}` : String(h.dmg), h.kind);
+    if (h.defeated && !w.dungeon) {
+      popDamage('DEFEATED', 'kill');
+      vibrate(80);
+      beep(1200, 120);
+      w.battle.respawn(G.freeEnemy(level(), w.kind, w.battle.perRep, w.battle.kills));
+    }
+  }
+}
+
+function updateBattleHud(w, amount) {
+  const b = w.battle;
+  if (!b) return;
+  const dg = w.dungeon;
+  if (dg) {
+    const frac = Math.max(0, 1 - amount / dg.target);
+    setText('bt-hp', `${Math.min(amount, dg.target)} / ${dg.target}${w.kind === 'plank' ? ' s' : ''}`);
+    const hpb = document.getElementById('bt-hpbar');
+    if (hpb) hpb.style.width = pct(frac);
+    const left = w.dgStart == null ? dg.limitSec * 1000 : Math.max(0, dg.limitSec * 1000 - (performance.now() - w.dgStart));
+    setText('bt-timer', formatDuration(left));
+    const t = document.getElementById('bt-timer');
+    if (t) t.classList.toggle('low', left < 20000);
+  } else {
+    setText('bt-name', b.enemy.name);
+    setText('bt-hp', `${fmt(b.enemy.hp)} HP`);
+    const hpb = document.getElementById('bt-hpbar');
+    if (hpb) hpb.style.width = pct(b.enemy.hp / b.enemy.maxHp);
+    setText('wk-kills', `${b.kills} defeated`);
+  }
+  setText('bt-combo', String(b.combo));
+  const pb = document.getElementById('bt-powerbar');
+  if (pb) pb.style.width = `${b.power}%`;
+  const pw = document.getElementById('bt-power');
+  if (pw) pw.classList.toggle('full', b.power >= 100);
+}
+
 function cameraErrorText(e) {
   const name = e && e.name;
+  if (name === 'NoKeys') return 'No dungeon keys left today. Keys refill at midnight.';
   if (name === 'NotAllowedError' || name === 'SecurityError') return 'RepRank needs the camera to count your reps. Allow camera access and try again.';
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No camera was found on this device.';
   if (name === 'NotReadableError') return 'The camera is being used by another app. Close it and try again.';
@@ -654,9 +967,18 @@ async function startCamera() {
     await video.play().catch(() => {});
     w.engine = await getPoseEngine();
     if (workout !== w || !w.stream) return;
+    if (w.dungeon && !w.keyUsed) {
+      if (!G.useKey(state.game, today())) throw Object.assign(new Error('no keys'), { name: 'NoKeys' });
+      w.keyUsed = true;
+      persist();
+    }
     w.phase = 'live';
     w.liveStart = performance.now();
     w.counter = new RepCounter(w.kind);
+    w.battle = newBattle(w);
+    w.dgStart = null;
+    w.lastTick = null;
+    updateBattleHud(w, 0);
     setText('wk-status', 'Looking for you');
     setText('wk-hint', w.kind === 'squat' ? 'Get your whole body in view' : 'Get into view of the camera');
     loop();
@@ -690,6 +1012,21 @@ function loop() {
   drawPose(lm, video, snap.tracking);
   if (snap.event === 'rep') { vibrate(40); beep(); }
   else if (snap.event === 'bad') { vibrate(150); beep(220, 160); }
+  if (w.battle) {
+    if (w.dungeon && w.dgStart == null && snap.tracking) w.dgStart = now; // the dungeon clock starts when you are seen
+    if (w.kind === 'plank') {
+      const dt = w.lastTick == null ? 0 : now - w.lastTick;
+      w.lastTick = now;
+      showHits(w, w.battle.tick(dt, snap.phase === 'holding'));
+    } else if (snap.event === 'rep') {
+      showHits(w, [w.battle.hit(now)]);
+    }
+    updateBattleHud(w, snap.amount);
+    if (w.dungeon) {
+      if (snap.amount >= w.dungeon.target) { finishWorkout(); return; }
+      if (w.dgStart != null && now - w.dgStart > w.dungeon.limitSec * 1000) { finishWorkout(); return; }
+    }
+  }
   const elapsed = Math.floor((now - w.liveStart) / 1000);
   setText('wk-amount', String(snap.amount));
   setText('wk-status', snap.tracking ? (w.kind === 'plank' ? (snap.phase === 'holding' ? 'Holding' : 'Paused') : 'Tracking') : 'Looking for you');
@@ -751,16 +1088,54 @@ function finishWorkout() {
   }
   const res = recordSet(w.kind, s.amount, s.durationMs, s.confidence);
   w.phase = 'result';
-  w.result = { ...res, summary: s };
+  w.result = { ...res, summary: s, battle: battleOutcome(w, res, s) };
   renderWorkout(w.kind);
   if (res.levelAfter > res.levelBefore) showLevelUp(res.levelBefore, res.levelAfter);
-  else if (res.quest) toast(`Daily quest complete. +${res.quest.xp} XP`, 'good');
+  else if (res.quest) questToast(res.quest);
+  settleGame({ quiet: res.levelAfter > res.levelBefore });
+}
+
+// Coins, dungeon clears and records from a finished set. Only sets that count (earned XP or hit the daily limit) pay.
+function battleOutcome(w, res, s) {
+  const b = w.battle;
+  if (!b) return null;
+  const g = state.game;
+  const counted = !res.act.reason || res.act.reason === 'capped';
+  g.records.maxCombo = Math.max(g.records.maxCombo || 0, b.maxCombo);
+  const out = { maxCombo: b.maxCombo, damage: b.damage, kills: b.kills, coins: 0, counted };
+  if (w.dungeon) {
+    const elapsed = w.dgStart == null ? s.durationMs : performance.now() - w.dgStart;
+    out.dungeon = w.dungeon;
+    out.elapsedMs = elapsed;
+    out.won = counted && G.dungeonWon(w.dungeon, s.amount, elapsed);
+    if (out.won) {
+      const r = G.recordClear(g, w.dungeon, elapsed);
+      out.coins = r.coins;
+      out.chest = r.chest;
+      out.first = r.first;
+    }
+  } else if (counted) {
+    out.coins = G.freeKillCoins(g, today(), b.kills);
+  }
+  persist();
+  return out;
 }
 
 function renderWorkoutResult() {
   const w = workout;
   const ex = R.EXERCISES[w.kind];
   const r = w.result || {};
+  if (r.empty && w.dungeon) {
+    screen.innerHTML = `
+      <section class="workout-result">
+        <div class="result-banner lose">Defeated</div>
+        <h1 style="margin-top:12px">No ${ex.unit} counted</h1>
+        <p class="muted">The time ran out before the camera counted any ${ex.unit}. ${w.kind === 'plank' ? 'Keep your shoulders and arms in view.' : `Make sure ${w.kind === 'squat' ? 'your whole body is' : 'your shoulders are'} in view and move up and down clearly.`}</p>
+        <button class="btn btn-primary btn-block" data-action="go" data-arg="dungeons">Back to dungeons</button>
+        <button class="btn btn-ghost btn-block" data-action="wk-exit">Done</button>
+      </section>`;
+    return;
+  }
   if (r.empty) {
     screen.innerHTML = `
       <section class="workout-result">
@@ -776,26 +1151,41 @@ function renderWorkoutResult() {
   const amountText = w.kind === 'plank' ? `${a.amount} seconds` : `${a.amount} ${a.amount === 1 ? ex.single : ex.name.toLowerCase()}`;
   const reason = a.reason ? `<div class="card notice ${a.reason === 'capped' ? '' : 'bad'}"><p>${esc(R.REASON_TEXT[a.reason] || '')}</p></div>` : '';
   const d = getDay(state, today());
+  const bt = r.battle;
+  const dg = bt && bt.dungeon;
+  let banner = '';
+  let loot = '';
+  if (dg) {
+    banner = bt.won ? '<div class="result-banner win">Dungeon cleared</div>' : '<div class="result-banner lose">Defeated</div>';
+    loot = bt.won
+      ? `<div class="loot-line">${rewardChips({ coins: bt.coins, chest: bt.chest })}${bt.first ? '<span class="chip chip-cyan">First clear</span>' : ''}</div>`
+      : `<p class="small muted">${bt.counted ? `You needed ${dg.target}${w.kind === 'plank' ? ' seconds' : ''} in ${formatDuration(dg.limitSec * 1000)}.` : 'This set did not count, so the dungeon was not cleared.'} Your XP still counts. Try again with another key.</p>`;
+  } else if (bt) {
+    banner = '<div class="result-banner win" style="font-size:26px">Battle over</div>';
+    loot = `<div class="loot-line">${bt.kills ? `<span class="chip chip-red">${icons.skull}${bt.kills} defeated</span>` : ''}${bt.coins ? rewardChips({ coins: bt.coins }) : ''}<span class="chip chip-gold">${icons.bolt}Best combo ${bt.maxCombo}</span></div>${bt.kills && !bt.coins && bt.counted ? '<p class="tiny muted">Today\'s coins from monsters are used up. Dungeons and quests still pay.</p>' : ''}`;
+  }
   screen.innerHTML = `
     <section class="workout-result">
-      <div class="result-icon">${exerciseIcon(w.kind)}</div>
+      ${banner || `<div class="result-icon">${exerciseIcon(w.kind)}</div>`}
       <div class="result-amount">${esc(amountText)}</div>
       <div class="result-xp ${a.xp ? 'gold-text' : 'muted'}">+${a.xp} XP</div>
+      ${loot}
       ${reason}
       <div class="card result-stats">
-        <div><span class="muted small">Time</span><b>${Math.round(r.summary.durationMs / 1000)} s</b></div>
+        <div><span class="muted small">Time</span><b>${dg ? formatDuration(bt.elapsedMs) : `${Math.round(r.summary.durationMs / 1000)} s`}</b></div>
         <div><span class="muted small">Today</span><b>${d.xp} / ${R.DAILY_XP_CAP} XP</b></div>
         <div><span class="muted small">Level</span><b>${level()}</b></div>
       </div>
-      <button class="btn btn-primary btn-block" data-action="wk-camera">Another set</button>
+      ${dg ? `${bt.won && state.game.pending.length ? '<button class="btn btn-gold btn-block" data-action="go" data-arg="chest">Open chest</button>' : ''}<button class="btn btn-primary btn-block" data-action="go" data-arg="dungeons">Back to dungeons</button>` : '<button class="btn btn-primary btn-block" data-action="wk-camera">Another set</button>'}
       <button class="btn btn-ghost btn-block" data-action="wk-exit">Done</button>
     </section>`;
 }
 
 function exitWorkout() {
   stopCamera();
+  const dg = workout && workout.dungeon;
   workout = null;
-  go('train');
+  go(dg ? 'dungeons' : 'train');
 }
 
 function endWorkoutQuietly() {
@@ -806,7 +1196,8 @@ function endWorkoutQuietly() {
     const s = w.counter.summary();
     if (s.amount > 0) {
       const res = recordSet(w.kind, s.amount, s.durationMs, s.confidence);
-      toast(`Set saved: +${res.act.xp} XP`);
+      const bt = battleOutcome(w, res, s);
+      toast(`Set saved: +${res.act.xp} XP${bt && bt.coins ? `, +${bt.coins} coins` : ''}`);
     }
   } else {
     stopCamera();
@@ -817,21 +1208,67 @@ function endWorkoutQuietly() {
 function showLevelUp(from, to) {
   const rFrom = R.rankForLevel(from);
   const rTo = R.rankForLevel(to);
+  G.grantLevelRewards(state.game, to);
+  persist();
+  const levels = [];
+  for (let l = from + 1; l <= to; l++) levels.push(G.levelReward(l));
+  const coins = levels.reduce((t, r) => t + r.coins, 0);
+  const chests = levels.map((r) => r.chest);
+  const best = chests.includes('gold') ? 'gold' : chests.includes('silver') ? 'silver' : 'bronze';
+  const skillPts = levels.filter((r) => r.skillPoint).length;
   vibrate(250);
   beep(660, 120);
   setTimeout(() => beep(990, 160), 140);
   openModal(`
     <div class="levelup">
       <div class="lu-burst"></div>
+      <div class="sys-head">${icons.info} System</div>
       <div class="lu-label">LEVEL UP</div>
-      ${hexBadge(to, rTo.color, 120, 'lu-badge')}
+      ${hexBadge(to, rTo.color, 116, 'lu-badge')}
       <div class="lu-level">Level ${to}</div>
-      ${rTo.name !== rFrom.name ? `<div class="lu-rank">New rank: <b style="color:${rTo.color}">${rTo.name}</b></div><div class="tiny muted">Your daily quest just got harder.</div>` : `<div class="tiny muted">${fmt(R.levelProgress(state.totals.xp).toNext)} XP to level ${to + 1}</div>`}
+      ${rTo.name !== rFrom.name ? `<div class="lu-rank">New rank: <b style="color:${rTo.color}">${rTo.name}</b></div><div class="tiny muted">Your daily quest just got harder.${G.TRIALS.some((t) => t.rank === rTo.name) ? ` The ${rTo.name} trial is open.` : ''}</div>` : `<div class="tiny muted">${fmt(R.levelProgress(state.totals.xp).toNext)} XP to level ${to + 1}</div>`}
+      <div class="lu-rewards">
+        <div>${icons.coin}+${fmt(coins)} coins</div>
+        <div>${icons.chest}${chests.length > 1 ? `${chests.length} chests` : G.CHESTS[best].name}</div>
+        <div>${icons.stats}+${levels.length * 3} stat points</div>
+        <div>${icons.tree}${skillPts ? `+${skillPts} skill point${skillPts > 1 ? 's' : ''}` : 'Skill point next level'}</div>
+      </div>
       <button class="btn btn-primary btn-block" data-action="modal-close">Keep going</button>
-    </div>`);
+      <button class="btn btn-ghost btn-block" data-action="lu-hero">Spend points</button>
+    </div>`, 'levelup');
 }
 
 // ---------- runs and walks (GPS) ----------
+function runDungeonCard(live) {
+  const ad = live ? state.game.activeRunDungeon : (ui.pendingRunDungeon ? { id: ui.pendingRunDungeon } : null);
+  const d = ad && G.dungeonById(ad.id);
+  if (!d) return '';
+  return `<section class="card red run-dungeon"><div class="feature"><span class="feature-ic">${icons.skull}</span><span class="grow"><span class="hd" style="color:#fb7185;font-size:11px">Dungeon run${live ? ' · under way' : ' · starting uses 1 key'}</span><h3>${esc(d.name)}</h3><span class="tiny muted">${esc(G.dungeonGoal(d))}. Moving time counts, and the run must count (steps that match the distance).</span></span></div></section>`;
+}
+
+// Called once a run has really started: a dungeon run uses its key now.
+function runStarted() {
+  const id = ui.pendingRunDungeon;
+  ui.pendingRunDungeon = null;
+  state.game.activeRunDungeon = null;
+  if (id && G.dungeonById(id) && G.useKey(state.game, today())) state.game.activeRunDungeon = { id, startedAt: Date.now() };
+  persist();
+}
+
+// After a run is saved: dungeon clear, map zones, achievements.
+function runOutcome(res) {
+  const g = state.game;
+  const ad = g.activeRunDungeon;
+  g.activeRunDungeon = null;
+  const d = ad && G.dungeonById(ad.id);
+  if (d) {
+    const counted = !res.act.reason || res.act.reason === 'capped';
+    const won = G.runDungeonWon(d, res.summary, counted);
+    res.dungeon = { d, won };
+    if (won) Object.assign(res.dungeon, G.recordClear(g, d, res.summary.movingMs));
+  }
+  persist();
+}
 function gpsStatus(lastFix) {
   if (!lastFix || Date.now() - lastFix.t > 15000) return { text: 'Waiting for GPS', cls: '' };
   if (lastFix.acc != null && lastFix.acc > 15) return { text: `GPS weak (${Math.round(lastFix.acc)} m)`, cls: 'warn' };
@@ -892,6 +1329,7 @@ function renderRun() {
           <div><span class="muted small">Steps</span><b id="run-steps">0</b></div>
         </div>
       </section>
+      ${runDungeonCard(true)}
       <section class="card tip">${icons.shield}<p>You can lock your phone or use other apps. Tracking continues until you press Finish.</p></section>
       <button class="btn btn-primary btn-block" data-action="run-finish">Finish</button>`;
     fetchRunData();
@@ -914,7 +1352,8 @@ function renderRun() {
       </ul>
     </section>
     ${noSteps ? `<section class="card notice bad"><p>${esc(R.REASON_TEXT.no_step_sensor)}</p></section>` : ''}
-    <button class="btn btn-primary btn-block" data-action="run-start">${icons.run} Start</button>`;
+    ${runDungeonCard(false)}
+    <button class="btn btn-primary btn-block" data-action="run-start">${icons.run} ${ui.pendingRunDungeon ? 'Start dungeon run' : 'Start'}</button>`;
 }
 
 async function startRunFlow() {
@@ -926,6 +1365,7 @@ async function startRunFlow() {
     }
   }
   if (!native.startRun()) { toast('Could not start GPS tracking. Check that location is switched on.', 'bad'); return; }
+  runStarted();
   runView = { startedAt: Date.now(), points: [], steps: [], fromP: 0, fromS: 0 };
   vibrate(60);
   renderRun();
@@ -937,12 +1377,14 @@ function finishRun() {
   const summary = analyzeTrack(runView ? runView.points : [], runView ? runView.steps : []);
   stopRunPolling();
   const res = recordRun(summary);
+  runOutcome(res);
   native.clearRun();
   runView = null;
   ui.runResult = res;
   renderRun();
   refreshChrome();
   if (res.levelAfter > res.levelBefore) showLevelUp(res.levelBefore, res.levelAfter);
+  settleGame({ quiet: res.levelAfter > res.levelBefore });
 }
 
 function renderRunResult() {
@@ -951,12 +1393,17 @@ function renderRunResult() {
   const s = r.summary;
   const label = s.mode === 'run' ? 'run' : 'walk';
   const reason = a.reason ? `<div class="card notice ${a.reason === 'capped' ? '' : 'bad'}"><p>${esc(R.REASON_TEXT[a.reason] || '')}</p></div>` : '';
+  const dg = r.dungeon;
+  const map = G.mapProgress(state);
   screen.innerHTML = `
     <section class="workout-result">
-      <div class="result-icon">${icons.run}</div>
+      ${dg ? `<div class="result-banner ${dg.won ? 'win' : 'lose'}">${dg.won ? 'Dungeon cleared' : 'Not cleared'}</div>` : `<div class="result-icon">${icons.run}</div>`}
       <div class="result-amount">${formatKm(s.distanceM)} km ${label}</div>
       <div class="result-xp ${a.xp ? 'gold-text' : 'muted'}">+${a.xp} XP</div>
+      ${dg && dg.won ? `<div class="loot-line">${rewardChips({ coins: dg.coins, chest: dg.chest })}${dg.first ? '<span class="chip chip-cyan">First clear</span>' : ''}</div>` : ''}
+      ${dg && !dg.won ? `<p class="small muted">${esc(dg.d.name)}: ${esc(G.dungeonGoal(dg.d))}. Your XP still counts.</p>` : ''}
       ${reason}
+      <p class="small muted center">${icons.map.replace('class="ico"', 'class="ico" style="width:16px;height:16px;vertical-align:-3px;color:var(--accent-2)"')} World map: ${map.km.toFixed(1)} km travelled${map.next ? `, ${Math.max(0, map.next.need - map.km).toFixed(1)} km to ${esc(map.next.name)}` : ''}${map.claimable.length ? '. A zone reward is waiting.' : ''}</p>
       ${r.missed && r.missed.count ? `<p class="small muted center">Paused ${r.missed.count === 1 ? 'once' : `${r.missed.count} times`}: ${formatDuration(r.missed.ms)} was not counted.</p>` : ''}
       <div class="card result-stats">
         <div><span class="muted small">Moving time</span><b>${formatDuration(s.movingMs)}</b></div>
@@ -1004,6 +1451,7 @@ function renderWebRun() {
           <div><span class="muted small">Steps</span><b id="run-steps">0</b></div>
         </div>
       </section>
+      ${runDungeonCard(true)}
       <section class="card notice bad" id="run-warn" hidden><p id="run-warn-text"></p></section>
       <section class="card notice" id="run-missed" hidden><p id="run-missed-text"></p></section>
       <section class="card tip">${icons.shield}<p id="run-keep">Keep RepRank open with the screen on. Tracking pauses if you lock your phone or switch apps.</p></section>
@@ -1027,7 +1475,8 @@ function renderWebRun() {
         <li>Your route stays on your phone. Only distance, time and steps are sent to the leaderboard.</li>
       </ul>
     </section>
-    <button class="btn btn-primary btn-block" data-action="run-start">${icons.run} Start</button>`;
+    ${runDungeonCard(false)}
+    <button class="btn btn-primary btn-block" data-action="run-start">${icons.run} ${ui.pendingRunDungeon ? 'Start dungeon run' : 'Start'}</button>`;
 }
 
 function pollWebRun() {
@@ -1091,6 +1540,7 @@ async function startWebRunFlow() {
 
 function beginWebRun(motion) {
   webRun.start(motion);
+  runStarted();
   vibrate(60);
   renderRun();
 }
@@ -1103,11 +1553,13 @@ function finishWebRun() {
   pocketOff();
   const res = recordRun(summary, { hasSteps: webRunStepsOk(d), noStepsReason: 'no_motion' });
   res.missed = webRun.missed();
+  runOutcome(res);
   webRun.clear();
   ui.runResult = res;
   renderRun();
   refreshChrome();
   if (res.levelAfter > res.levelBefore) showLevelUp(res.levelBefore, res.levelAfter);
+  settleGame({ quiet: res.levelAfter > res.levelBefore });
 }
 
 // Pocket mode: a black screen (saves battery) that ignores taps; press and hold to unlock.
@@ -1281,46 +1733,88 @@ function activityRow(a) {
   return `<div class="act-row"><span class="act-icon">${icon}</span><span class="act-text"><b>${esc(activityTitle(a))}</b><span class="tiny muted">${esc(a.day)}, ${esc(time)}${a.note ? `, ${esc(a.note)}` : ''}</span></span>${right}</div>`;
 }
 
-function renderProfile() {
+function renderHero() {
+  const g = state.game;
   const lvl = level();
   const r = R.rankForLevel(lvl);
   const t = lifetimeStats();
-  const best = Math.max(state.bestStreak, currentStreak().streak);
-  const recent = state.activities.slice(-6).reverse();
+  const st = G.stats(state, lvl);
+  const cls = G.CLASSES[g.classId];
+  const title = G.titleName(state);
+  const al = alerts();
+  const recent = state.activities.slice(-5).reverse();
+  const maxStat = Math.max(30, ...Object.values(st.total));
+  const achDone = Object.keys(g.achievements).length;
+  const link = (route, icon, label, right = '') => `<button class="link-row" data-action="go" data-arg="${route}">${icon}<span class="grow">${label}</span>${right}${icons.back.replace('class="ico"', 'class="ico go"')}</button>`;
   screen.innerHTML = `
-    <header class="topbar"><h1>Profile</h1><button class="icon-btn" data-action="go" data-arg="settings" aria-label="Settings">${icons.settings}</button></header>
-    <section class="card profile-head">
-      ${avatar(state.profile.name, state.profile.color, 72)}
-      <div><h2>${esc(state.profile.name)}</h2><div>${rankChip(lvl)} <span class="muted">Level ${lvl}</span></div><div class="small muted">${fmt(state.totals.xp)} XP in total, ${t.days} ${t.days === 1 ? 'day' : 'days'} trained</div></div>
+    <header class="topbar"><h1>Status</h1><button class="icon-btn" data-action="go" data-arg="settings" aria-label="Settings">${icons.settings}</button></header>
+    <section class="card profile-head status-head">
+      <button class="hud-pic" data-action="go" data-arg="gear" aria-label="Your gear">${heroPic(84)}<span class="hud-lvl">Lv ${lvl}</span></button>
+      <div class="grow">
+        <h3 style="font-size:24px">${esc(state.profile.name)}</h3>
+        <div class="row" style="gap:6px;flex-wrap:wrap">${rankChip(lvl)}${cls ? `<span class="chip" style="color:${cls.color};border-color:${cls.color}88">${cls.name}</span>` : '<button class="chip chip-gold" data-action="go" data-arg="class">Pick a class</button>'}</div>
+        <button class="title-chip" data-action="pick-title" style="background:none;border:0;padding:0;cursor:pointer">${icons.crown.replace('class="ico"', 'class="ico" style="width:14px;height:14px"')}${title ? esc(title) : 'No title yet'}</button>
+        <div class="power"><span class="dsp">${fmt(st.power)}</span><span class="tiny muted">power</span></div>
+      </div>
     </section>
+    <section class="card">
+      <div class="row-between"><h2 style="margin:0">Stats</h2>${st.unspent ? `<span class="chip chip-gold">${st.unspent} point${st.unspent > 1 ? 's' : ''} to spend</span>` : '<span class="tiny muted">+3 points every level</span>'}</div>
+      ${G.STATS.map((s) => `<div class="stat-row">
+        <span class="dsp" style="color:${s.color}">${s.short}</span>
+        <div><div class="bar thin"><div class="bar-fill" style="width:${pct(st.total[s.id] / maxStat)};background:${s.color}"></div></div><div class="stat-from">${s.from}${st.alloc[s.id] ? ` · +${st.alloc[s.id]} from points` : ''}</div></div>
+        <span class="val">${st.total[s.id]}</span>
+        <button class="plus" data-action="alloc" data-arg="${s.id}" ${st.unspent ? '' : 'disabled'} aria-label="Add a point to ${s.name}">+</button>
+      </div>`).join('')}
+      <p class="tiny muted" style="margin:8px 0 0">Stats make your hits stronger in battles and dungeons. They never change your XP.</p>
+    </section>
+    <section class="card">
+      <div class="row-between"><h2 style="margin:0">Gear</h2><a href="#/gear" class="tiny">Inventory (${g.items.length})</a></div>
+      <div class="gear-slots" style="margin-top:10px">${G.SLOTS.map((sl) => {
+        const it = G.itemById(g.equipped[sl.id]);
+        return `<button class="slot ${it ? 'filled' : ''}" data-action="go" data-arg="gear" style="${it ? `border-color:${G.RARITY[it.rarity].color}` : ''}">${it ? itemArt(it, 34) : ''}<span>${it ? esc(it.name) : sl.name}</span></button>`;
+      }).join('')}</div>
+    </section>
+    <section class="card">
+      ${link('class', icons.sword, 'Class', cls ? `<span class="tiny muted">${cls.name}</span>` : '<span class="chip chip-gold">Choose</span>')}
+      ${link('skills', icons.tree, 'Skill tree', `<span class="tiny muted">${g.skills.length} of ${G.SKILLS.length}</span>${al.skills ? '<span class="chip chip-gold">Ready</span>' : ''}`)}
+      ${link('achievements', icons.trophy, 'Achievements and titles', `<span class="tiny muted">${achDone} of ${G.ACHIEVEMENTS.length}</span>`)}
+      ${link('trials', icons.crown, 'Rank trials', al.trials ? '<span class="chip chip-gold">Claim</span>' : '')}
+      ${link('map', icons.map, 'World map', `<span class="tiny muted">${G.mapProgress(state).km.toFixed(1)} km</span>`)}
+    </section>
+    <div class="section-title"><h2>Lifetime</h2><span class="tiny muted">${fmt(state.totals.xp)} XP · ${t.days} ${t.days === 1 ? 'day' : 'days'} trained</span></div>
     <section class="grid3">
       <div class="card stat"><div class="stat-label">Push-ups</div><div class="stat-value">${fmt(t.pushup)}</div></div>
       <div class="card stat"><div class="stat-label">Squats</div><div class="stat-value">${fmt(t.squat)}</div></div>
       <div class="card stat"><div class="stat-label">Sit-ups</div><div class="stat-value">${fmt(t.situp)}</div></div>
       <div class="card stat"><div class="stat-label">Plank</div><div class="stat-value">${Math.floor(t.plank / 60)}<span class="stat-unit"> min</span></div></div>
-      <div class="card stat"><div class="stat-label">Run and walk</div><div class="stat-value">${formatKm(t.runMeters)}<span class="stat-unit"> km</span></div></div>
+      <div class="card stat"><div class="stat-label">Run, walk</div><div class="stat-value">${formatKm(t.runMeters)}<span class="stat-unit"> km</span></div></div>
       <div class="card stat"><div class="stat-label">Steps</div><div class="stat-value">${fmt(t.steps)}</div></div>
     </section>
     <section class="card">
-      <h2>Badges</h2>
-      <div class="badges">
-        ${R.STREAK_BADGES.map((n) => `<div class="badge ${best >= n ? 'earned' : ''}">${icons.fire}<span>${n}-day streak</span></div>`).join('')}
-        ${R.RANKS.slice(1).map((rk) => `<div class="badge ${lvl >= rk.min ? 'earned' : ''}" style="${lvl >= rk.min ? `color:${rk.color}` : ''}">${hexBadge(rk.min, lvl >= rk.min ? rk.color : '#2a3047', 30)}<span>${rk.name}</span></div>`).join('')}
-      </div>
-      <div class="tiny muted">Best streak: ${best} ${best === 1 ? 'day' : 'days'}</div>
-    </section>
-    <section class="card">
-      <div class="row-between"><h2>Recent activity</h2><a href="#/history" class="small">See all</a></div>
-      ${recent.length ? recent.map(activityRow).join('') : '<p class="muted small">No activity yet. Start with a quick set from the Train tab.</p>'}
+      <div class="row-between"><h2 style="margin:0">Recent activity</h2><a href="#/history" class="small">See all</a></div>
+      ${recent.length ? recent.map(activityRow).join('') : '<p class="muted small">No activity yet. Start with a quick set from the hub.</p>'}
     </section>
     <button class="btn btn-ghost btn-block" data-action="go" data-arg="log">${icons.plus} Add a workout to history (no XP)</button>
-    <button class="btn btn-ghost btn-block" data-action="go" data-arg="rules">How XP works</button>`;
+    <button class="btn btn-ghost btn-block" data-action="go" data-arg="rules">How XP and the game work</button>`;
+}
+
+function openTitlePicker() {
+  const list = G.titles(state);
+  openModal(`
+    <div class="confirm">
+      <div class="sys-head">${icons.crown} Titles</div>
+      <h2 style="justify-content:center">Choose a title</h2>
+      ${list.length ? list.map((t) => `<button class="btn ${state.game.title === t.id ? 'btn-primary' : 'btn-secondary'} btn-block" data-action="set-title" data-arg="${esc(t.id)}">${esc(t.name)}<span class="tiny muted" style="text-transform:none;letter-spacing:0;font-family:system-ui">· ${esc(t.from)}</span></button>`).join('')
+        : '<p class="small muted">No titles yet. Earn them from achievements, story chapters, rank trials and the world map.</p>'}
+      ${state.game.title ? '<button class="btn btn-ghost btn-block" data-action="set-title" data-arg="">Show no title</button>' : ''}
+      <button class="btn btn-ghost btn-block" data-action="modal-close">Close</button>
+    </div>`);
 }
 
 function renderHistory() {
   const list = state.activities.slice().reverse();
   screen.innerHTML = `
-    <header class="topbar"><button class="icon-btn" data-action="go" data-arg="profile" aria-label="Back">${icons.back}</button><h1>History</h1><span></span></header>
+    <header class="topbar"><button class="icon-btn" data-action="go" data-arg="hero" aria-label="Back">${icons.back}</button><h1>History</h1><span></span></header>
     <section class="card">${list.length ? list.map(activityRow).join('') : '<p class="muted small">No activity yet.</p>'}</section>`;
 }
 
@@ -1343,7 +1837,7 @@ function renderLog() {
 
 function renderRules() {
   screen.innerHTML = `
-    <header class="topbar"><button class="icon-btn" data-action="back" aria-label="Back">${icons.back}</button><h1>How XP works</h1><span></span></header>
+    <header class="topbar"><button class="icon-btn" data-action="back" aria-label="Back">${icons.back}</button><h1>How it works</h1><span></span></header>
     <section class="card">
       <h2>Earning XP</h2>
       <table class="table">
@@ -1365,6 +1859,19 @@ function renderRules() {
       </table>
     </section>
     <section class="card">
+      <h2>The game</h2>
+      <ul class="small plain-list">
+        <li>XP and levels come only from real exercise. Nothing in the game layer gives XP.</li>
+        <li>Coins come from the daily quest (${G.QUEST_COINS}), level ups (50 each), dungeons, monsters you defeat in training (${G.FREE_KILL_COINS} each, up to ${G.FREE_KILLS_PER_DAY} a day), story chapters, weekly and side quests, achievements, the world map and rank trials.</li>
+        <li>Coins buy gear for your avatar and streak shields. Gear changes your look only. There is no real money anywhere in RepRank.</li>
+        <li>Each level gives 3 stat points; every 2 levels give a skill point. Stats and skills make your battle hits stronger.</li>
+        <li>You get ${G.KEYS_PER_DAY} dungeon keys a day. Starting a dungeon uses one. A dungeon is cleared when you reach its goal in time with a set that counts.</li>
+        <li>A streak shield saves your streak on a missed day that your weekly rest day does not cover. It is used by itself.</li>
+        <li>You can change class once every 7 days.</li>
+        <li>Coins, gear and game progress are kept on this phone.</li>
+      </ul>
+    </section>
+    <section class="card">
       <h2>Fair play</h2>
       <ul class="small plain-list">
         <li>A rep counts only when the camera sees the whole movement with good form.</li>
@@ -1376,6 +1883,467 @@ function renderRules() {
     </section>`;
 }
 
+// ---------- game screens ----------
+function backBar(title, to = 'home', right = '<span></span>') {
+  return `<header class="topbar"><button class="icon-btn" data-action="go" data-arg="${to}" aria-label="Back">${icons.back}</button><h1>${title}</h1>${right}</header>`;
+}
+
+function coinPill() {
+  return `<button class="pill pill-warn" data-action="go" data-arg="shop">${icons.coin}${fmt(state.game.coins)}</button>`;
+}
+
+// class
+function renderClass() {
+  const g = state.game;
+  const wait = G.classChangeWait(g);
+  const picked = ui.pickClass || g.classId;
+  const days = Math.ceil(wait / G.DAY_MS);
+  screen.innerHTML = `
+    ${backBar('Class', 'hero')}
+    <p class="small muted">Your class gives a bonus in battles and on the world map. Every class earns XP the same way.${g.classId ? ' You can change class once every 7 days.' : ''}</p>
+    ${wait > 0 ? `<section class="card notice"><p>You can change class again in ${days} ${days === 1 ? 'day' : 'days'}.</p></section>` : ''}
+    ${classCards(picked, 'pick-class')}
+    ${picked && picked !== g.classId && wait <= 0 ? `<button class="btn btn-primary btn-block" data-action="confirm-class">Become a ${G.CLASSES[picked].name}</button>` : ''}`;
+}
+
+// skills
+function renderSkills() {
+  const lvl = level();
+  const g = state.game;
+  const br = G.BRANCHES.find((b) => b.id === ui.skillBranch) || G.BRANCHES[0];
+  const left = G.skillPointsLeft(g, lvl);
+  const nodes = G.SKILLS.filter((s) => s.branch === br.id);
+  const rows = [0, 1, 2, 3].map((r) => nodes.filter((n) => n.row === r));
+  const nodeHtml = (n) => {
+    const st = G.skillStatus(state, lvl, n.id);
+    return `<button class="node ${st.state} ${n.legendary ? 'legendary' : ''}" data-action="skill" data-arg="${n.id}">${st.state === 'locked' ? icons.lock : n.legendary ? icons.star : icons.hex}<b>${esc(n.name)}</b><span class="tiny">${st.state === 'unlocked' ? 'Unlocked' : st.state === 'ready' ? 'Ready' : `Lv ${n.level}`}</span></button>`;
+  };
+  const linkOn = (r) => rows[r].some((n) => g.skills.includes(n.id));
+  screen.innerHTML = `
+    ${backBar('Skill tree', 'hero', `<span class="chip ${left ? 'chip-gold' : ''}">${left} point${left === 1 ? '' : 's'}</span>`)}
+    <div class="seg">${G.BRANCHES.map((b) => `<button class="${b.id === br.id ? 'active' : ''}" data-action="skill-branch" data-arg="${b.id}">${b.name}</button>`).join('')}</div>
+    <section class="card">
+      <div class="row-between"><h2 style="margin:0;color:${br.color}">${br.name} branch</h2><span class="tiny muted">Each skill: ${br.effect}</span></div>
+      <div class="tree">
+        ${rows.map((row, i) => `${i ? `<div class="tree-link ${linkOn(i - 1) ? 'on' : ''}"></div>` : ''}<div class="tree-row">${row.map(nodeHtml).join('')}</div>`).join('')}
+      </div>
+    </section>
+    <p class="tiny muted center">You get a skill point every 2 levels. A skill also needs enough lifetime training in its branch. Skills are new moves to try, and they make your battle hits stronger.</p>`;
+}
+
+function openSkill(id) {
+  const lvl = level();
+  const st = G.skillStatus(state, lvl, id);
+  const s = st.skill;
+  if (!s) return;
+  const br = G.BRANCHES.find((b) => b.id === s.branch);
+  const unit = (k) => ({ pushup: 'push-ups', squat: 'squats', situp: 'sit-ups', plank: 'plank seconds', km: 'km run or walked' }[k]);
+  const parents = s.parents.map((p) => G.SKILLS.find((x) => x.id === p).name);
+  openModal(`
+    <div class="confirm">
+      <div class="sys-head" style="color:${br.color}">${br.name} skill</div>
+      <h2 style="justify-content:center;font-size:22px;color:var(--text);letter-spacing:.04em">${esc(s.name)}</h2>
+      <p class="small muted">${esc(s.how)} ${esc(br.effect)}.</p>
+      ${st.state === 'unlocked' ? '<span class="chip chip-good">Unlocked</span>' : `
+        <div style="width:100%;text-align:left">
+          <div class="trial-req ${st.levelOk ? 'done' : ''}">${st.levelOk ? icons.check : icons.lock}<span>Level ${s.level}</span><span class="tiny muted">Lv ${lvl}</span></div>
+          ${st.needs.map((n) => `<div class="trial-req ${n.ok ? 'done' : ''}">${n.ok ? icons.check : icons.lock}<span>${fmt(n.need)} ${unit(n.key)} in total</span><span class="tiny muted">${fmt(Math.floor(n.have))}</span></div>`).join('')}
+          ${parents.length ? `<div class="trial-req ${st.parentOk ? 'done' : ''}">${st.parentOk ? icons.check : icons.lock}<span>${parents.length > 1 ? `${esc(parents.join(' or '))} first` : `${esc(parents[0])} first`}</span><span></span></div>` : ''}
+          <div class="trial-req ${st.pointOk ? 'done' : ''}">${st.pointOk ? icons.check : icons.lock}<span>1 skill point</span><span class="tiny muted">${G.skillPointsLeft(state.game, lvl)} left</span></div>
+        </div>
+        <button class="btn btn-gold btn-block" data-action="unlock-skill" data-arg="${s.id}" ${st.state === 'ready' ? '' : 'disabled'}>Unlock skill</button>`}
+      <button class="btn btn-ghost btn-block" data-action="modal-close">Close</button>
+    </div>`);
+}
+
+// quests
+function renderQuests() {
+  const tab = ui.questTab;
+  const c = gameContext();
+  const tabs = [['story', 'Story'], ['daily', 'Daily'], ['weekly', 'Weekly'], ['side', 'Side']];
+  let body = '';
+  if (tab === 'story') {
+    const list = G.chapters(c);
+    const current = list.find((x) => !x.claimed);
+    body = list.map((ch, i) => {
+      if (ch.claimed) {
+        return `<section class="card muted-card"><div class="row-between"><div><div class="chapter-no">Chapter ${i + 1}</div><h3>${esc(ch.name)}</h3></div><span class="chip chip-good">${icons.check}Cleared</span></div></section>`;
+      }
+      if (ch !== current) {
+        return `<section class="card muted-card"><div class="row-between"><div><div class="chapter-no" style="color:var(--dim)">Chapter ${i + 1}</div><h3 class="dim">${esc(ch.name)}</h3></div><span class="chip">${icons.lock}Locked</span></div></section>`;
+      }
+      return `<section class="card gold">
+        <div class="chapter-head"><div><div class="chapter-no">Chapter ${i + 1} · in progress</div><h3 style="font-size:22px">${esc(ch.name)}</h3></div><span class="chip chip-gold">${ch.done} / ${ch.stepsList.length}</span></div>
+        <p class="story">${esc(ch.story)}</p>
+        ${ch.stepsList.map((st) => `<div class="qstep ${st.done ? 'done' : ''}"><span class="qbox">${st.done ? icons.check : ''}</span><span class="qlabel">${esc(st.label)}</span><span class="qprog">${st.need > 1 ? `${fmt(st.have)} / ${fmt(st.need)}` : ''}</span></div>`).join('')}
+        <div class="reward-line"><span class="tiny muted">Reward</span>${rewardChips(ch.reward)}</div>
+        ${ch.complete ? `<button class="btn btn-gold btn-block" data-action="claim-chapter" data-arg="${ch.id}">Claim reward</button>` : ''}
+      </section>`;
+    }).join('');
+  } else if (tab === 'daily') {
+    const d = getDay(state, today());
+    const q = R.questProgress(d, rankIndex());
+    body = `<section class="card quest ${d.questDone ? 'done' : ''}">
+      <div class="row-between"><h2 style="margin:0">Daily quest</h2>${d.questDone ? '<span class="chip chip-good">Cleared</span>' : `<span class="timer">${icons.clock}${untilMidnight().slice(0, 5)}</span>`}</div>
+      ${questRows(q)}
+      <div class="q-foot"><span class="muted">Reward</span><b>${QUEST_REWARD_TEXT}</b></div>
+      ${d.questDone ? '' : '<button class="btn btn-primary btn-block" data-action="go" data-arg="train">Train now</button>'}
+    </section>
+    <p class="tiny muted center">The daily quest grows with your rank. Clearing it keeps your streak alive.</p>`;
+  } else {
+    const list = tab === 'weekly' ? G.weekly(c) : G.side(c);
+    body = `<section class="card">
+      ${tab === 'weekly' ? '<div class="row-between"><h2 style="margin:0">This week</h2><span class="tiny muted">Resets on Monday</span></div>' : '<h2>Side quests</h2>'}
+      ${list.map((q) => `<div class="quest-item">
+        <div class="row-between"><span>${esc(q.label)}</span><span class="tiny muted num">${q.unit === 'km' ? q.have.toFixed(1) : fmt(q.have)} / ${fmt(q.need)}${q.unit ? ` ${q.unit}` : ''}</span></div>
+        ${bar(q.have / q.need, q.done ? 'good thin' : 'thin')}
+        <div class="row-between"><span class="reward-line" style="margin:2px 0 0">${rewardChips(q.reward)}</span>${q.claimed ? '<span class="chip chip-good">Claimed</span>' : q.done ? `<button class="btn btn-gold btn-small" data-action="claim-${tab}" data-arg="${q.id}">Claim</button>` : ''}</div>
+      </div>`).join('')}
+    </section>`;
+  }
+  const al = alerts();
+  screen.innerHTML = `
+    <header class="topbar"><h1>Quest log</h1>${coinPill()}</header>
+    <div class="seg">${tabs.map(([id, label]) => `<button class="${tab === id ? 'active' : ''}" data-action="quest-tab" data-arg="${id}">${label}</button>`).join('')}</div>
+    ${body}
+    ${al.quests && tab !== 'story' && tab !== 'weekly' && tab !== 'side' ? `<p class="tiny gold-text center">You have quest rewards to claim.</p>` : ''}`;
+}
+
+// dungeons
+function renderDungeons() {
+  const lvl = level();
+  const g = state.game;
+  const tier = ui.dgTier;
+  const keys = G.keysLeft(g, today());
+  const list = G.DUNGEONS.filter((d) => d.tier === tier);
+  const tierOpen = lvl >= G.TIERS[tier].level;
+  screen.innerHTML = `
+    <header class="topbar"><h1>Dungeons</h1>${coinPill()}</header>
+    <section class="card">
+      <div class="row-between"><div><h2 style="margin:0 0 4px">Daily keys</h2><span class="tiny muted">Each dungeon run uses a key. Keys refill at midnight.</span></div>${keyIcons(keys)}</div>
+    </section>
+    <div class="seg">${Object.entries(G.TIERS).map(([id, t]) => `<button class="${tier === id ? 'active' : ''}" data-action="dg-tier" data-arg="${id}">${t.name}</button>`).join('')}</div>
+    ${tierOpen ? '' : `<section class="card notice"><p>${G.TIERS[tier].name} dungeons open at level ${G.TIERS[tier].level}.</p></section>`}
+    ${list.map((d) => {
+      const open = G.dungeonUnlocked(d, lvl);
+      const rec = g.dungeons[d.id];
+      return `<button class="card dg ${open ? '' : 'locked'}" data-action="go" data-arg="dungeon/${d.id}">
+        <span class="dg-ic" style="color:${d.color}">${open ? (d.kind === 'run' ? icons.run : icons.skull) : icons.lock}</span>
+        <span class="dg-body">
+          <h3>${esc(d.name)}</h3>
+          <span class="tiny muted">${esc(G.dungeonGoal(d))}</span>
+          <span class="dg-meta">${open ? '' : `<span class="chip">Level ${Math.max(d.level, G.TIERS[d.tier].level)}</span>`}<span class="chip" style="color:${G.CHESTS[d.chest].color};border-color:${G.CHESTS[d.chest].color}88">${icons.chest}${d.chest}</span>${d.story ? '<span class="chip chip-gold">Story boss</span>' : ''}${rec ? `<span class="chip chip-good">${rec.clears}× cleared · best ${formatDuration(rec.bestMs)}</span>` : ''}</span>
+        </span>
+      </button>`;
+    }).join('')}
+    <p class="tiny muted center">Dungeons give coins and chests. XP comes from the reps themselves, as always.</p>`;
+}
+
+function renderDungeonBrief(id) {
+  const d = G.dungeonById(id);
+  if (!d) { go('dungeons'); return; }
+  const lvl = level();
+  const g = state.game;
+  const open = G.dungeonUnlocked(d, lvl);
+  const keys = G.keysLeft(g, today());
+  const rec = g.dungeons[d.id];
+  const tierInfo = G.TIERS[d.tier];
+  const runBusy = d.kind === 'run' && (native.available ? native.runActive() : webRun.active());
+  let action;
+  if (!open) action = `<button class="btn btn-primary btn-block" disabled>Reach level ${Math.max(d.level, tierInfo.level)}</button>`;
+  else if (keys <= 0) action = '<button class="btn btn-primary btn-block" disabled>No keys left today</button>';
+  else if (runBusy) action = '<button class="btn btn-primary btn-block" disabled>Finish your current run first</button>';
+  else action = `<button class="btn btn-red btn-block" data-action="dg-enter" data-arg="${d.id}">${icons.sword} Enter dungeon</button>`;
+  screen.innerHTML = `
+    ${backBar(esc(d.name), 'dungeons')}
+    <section class="card red">
+      <div class="brief-boss" style="color:${d.color}">
+        ${icons.skull}
+        <span class="hd" style="color:#fb7185">${tierInfo.name} dungeon · boss</span>
+        <h3 style="font-size:26px;color:var(--text)">${esc(d.boss)}</h3>
+        <span class="small muted">${esc(G.dungeonGoal(d))}</span>
+      </div>
+      <div class="brief-grid">
+        <div><span class="tiny muted">Goal</span><b>${d.kind === 'run' ? `${d.target / 1000} km` : d.kind === 'plank' ? `${d.target} s` : d.target}</b></div>
+        <div><span class="tiny muted">Time</span><b>${formatDuration(d.limitSec * 1000)}</b></div>
+        <div><span class="tiny muted">Keys</span><b>${keys} / ${G.KEYS_PER_DAY}</b></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Rewards</h2>
+      <div class="reward-line" style="margin:0">${rewardChips({ coins: tierInfo.coins, chest: d.chest })}${rec ? '' : `<span class="chip chip-cyan">+${G.FIRST_CLEAR_COINS} coins first clear</span>`}</div>
+      <ul class="plain-list small" style="margin-top:10px">
+        ${d.kind === 'run'
+          ? '<li>Your moving time counts, so stops at traffic lights do not.</li><li>The run must count: your steps have to match the distance, so cycling or riding does not clear it.</li>'
+          : '<li>The timer starts when the camera first sees you.</li><li>Every rep hits the boss. Reach the goal before the time runs out.</li><li>The set must count (not too fast) to clear the dungeon.</li>'}
+        <li>Your XP counts whether you win or lose.</li>
+      </ul>
+      ${rec ? `<p class="tiny muted" style="margin:8px 0 0">Cleared ${rec.clears} ${rec.clears === 1 ? 'time' : 'times'}. Best: ${formatDuration(rec.bestMs)}.</p>` : ''}
+    </section>
+    ${action}`;
+}
+
+function enterDungeon(id) {
+  const d = G.dungeonById(id);
+  if (!d || !G.dungeonUnlocked(d, level()) || G.keysLeft(state.game, today()) <= 0) return;
+  if (d.kind === 'run') {
+    ui.pendingRunDungeon = d.id;
+    location.hash = '#/run';
+    return;
+  }
+  stopCamera();
+  workout = { kind: d.kind, phase: 'setup', facing: (workout && workout.facing) || 'user', dungeon: d };
+  go(`workout/${d.kind}`);
+}
+
+// chests
+function chestArt(tier, open = false) {
+  const c = G.CHESTS[tier] || G.CHESTS.bronze;
+  return `<svg class="chest-art ${open ? 'open' : ''}" viewBox="0 0 128 108" aria-hidden="true">
+    <defs><radialGradient id="cg-${tier}" cx="50%" cy="40%" r="60%"><stop offset="0" stop-color="${c.color}" stop-opacity=".55"/><stop offset="1" stop-color="${c.color}" stop-opacity="0"/></radialGradient></defs>
+    <ellipse cx="64" cy="54" rx="62" ry="50" fill="url(#cg-${tier})"/>
+    ${open ? `<path d="M22 46 L30 18 H98 L106 46" fill="#141631" stroke="${c.color}" stroke-width="3" transform="translate(0,-14) rotate(-8 64 46)"/><path d="M40 40 L50 6 M64 38 V2 M88 40 L78 6" stroke="${c.color}" stroke-width="2.5" stroke-linecap="round" opacity=".8"/>` : `<path d="M22 46 L30 22 H98 L106 46 Z" fill="#141631" stroke="${c.color}" stroke-width="3"/>`}
+    <rect x="22" y="46" width="84" height="48" rx="3" fill="#10122a" stroke="${c.color}" stroke-width="3"/>
+    <path d="M22 62 H106" stroke="${c.color}" stroke-width="2" opacity=".6"/>
+    <rect x="56" y="54" width="16" height="18" rx="2" fill="${c.color}"/>
+    <circle cx="64" cy="62" r="2.6" fill="#10122a"/>
+  </svg>`;
+}
+
+function lootRow(x) {
+  if (x.type === 'coins') return `<div class="loot" style="border-color:rgba(255,200,87,.5)">${icons.coin.replace('class="ico"', 'class="ico" style="color:var(--gold)"')}<span class="grow"><b>${fmt(x.amount)} coins</b></span></div>`;
+  if (x.type === 'shield') return `<div class="loot" style="border-color:rgba(34,211,238,.5)">${icons.shield.replace('class="ico"', 'class="ico" style="color:var(--accent-2)"')}<span class="grow"><b>Streak shield</b><div class="tiny muted">Saves your streak on a missed day</div></span></div>`;
+  const it = G.itemById(x.id);
+  const rc = G.RARITY[it.rarity];
+  return `<div class="loot" style="border-color:${rc.color}88">${itemArt(it, 34)}<span class="grow"><b>${esc(it.name)}</b><div class="rar" style="color:${rc.color}">${rc.name} ${esc(G.SLOTS.find((s) => s.id === it.slot).name)}</div></span>${x.dupe ? `<span class="tiny muted">Already owned: +${x.coins} coins</span>` : '<span class="chip chip-good">New</span>'}</div>`;
+}
+
+function renderChest() {
+  const g = state.game;
+  const last = ui.lastLoot;
+  const next = g.pending[0];
+  const counts = g.pending.reduce((m, c) => ({ ...m, [c.tier]: (m[c.tier] || 0) + 1 }), {});
+  let body;
+  if (last) {
+    body = `<section class="card" style="border-color:${G.CHESTS[last.tier].color}">
+      <div class="chest-stage">${chestArt(last.tier, true)}<h3>${G.CHESTS[last.tier].name}</h3>${last.source ? `<span class="tiny muted">From: ${esc(last.source)}</span>` : ''}</div>
+      <div class="loot-list">${last.loot.map(lootRow).join('')}</div>
+    </section>
+    ${next ? `<button class="btn btn-gold btn-block" data-action="open-chest">Open next (${g.pending.length} left)</button>` : ''}
+    <button class="btn ${next ? 'btn-ghost' : 'btn-primary'} btn-block" data-action="go" data-arg="gear">See your gear</button>`;
+  } else if (next) {
+    body = `<section class="card" style="border-color:${G.CHESTS[next.tier].color}">
+      <div class="chest-stage">${chestArt(next.tier)}<h3>${G.CHESTS[next.tier].name}</h3>${next.source ? `<span class="tiny muted">From: ${esc(next.source)}</span>` : ''}</div>
+    </section>
+    <button class="btn btn-gold btn-block" data-action="open-chest">${icons.chest} Open chest</button>
+    <p class="tiny muted center">Waiting: ${Object.entries(counts).map(([t, n]) => `${n} ${t}`).join(', ')}</p>`;
+  } else {
+    body = `<section class="card muted-card center"><div class="chest-stage">${chestArt('bronze')}</div><p class="muted small">No chests waiting. Earn them from daily quests, level ups, dungeons, story chapters and the world map.</p></section>`;
+  }
+  screen.innerHTML = `
+    ${backBar('Chests', 'home', coinPill())}
+    ${body}
+    <p class="tiny muted center">Chests hold coins, streak shields and gear for your avatar. Gear changes your look only.</p>`;
+}
+
+// gear
+function renderGear() {
+  const g = state.game;
+  const slot = ui.gearSlot;
+  const owned = g.items.map(G.itemById).filter(Boolean).filter((it) => slot === 'all' || it.slot === slot);
+  const order = Object.keys(G.RARITY);
+  owned.sort((a, b) => order.indexOf(b.rarity) - order.indexOf(a.rarity));
+  const total = G.ITEMS.filter((it) => slot === 'all' || it.slot === slot).length;
+  const pad = Math.max(0, (4 - (owned.length % 4)) % 4) + (owned.length ? 0 : 4);
+  screen.innerHTML = `
+    ${backBar('Gear', 'hero', coinPill())}
+    <section class="card" style="display:flex;gap:16px;align-items:center">
+      ${heroPic(96)}
+      <div class="grow">
+        <h3>${esc(state.profile.name)}</h3>
+        ${G.SLOTS.map((sl) => { const it = G.itemById(g.equipped[sl.id]); return `<div class="tiny"><span class="muted">${sl.name}:</span> ${it ? `<span style="color:${G.RARITY[it.rarity].color}">${esc(it.name)}</span>` : '<span class="dim">empty</span>'}</div>`; }).join('')}
+      </div>
+    </section>
+    <div class="seg">${[['all', 'All'], ...G.SLOTS.map((s) => [s.id, s.name])].map(([id, label]) => `<button class="${slot === id ? 'active' : ''}" data-action="gear-slot" data-arg="${id}">${label}</button>`).join('')}</div>
+    <div class="row-between" style="margin:0 2px 8px"><span class="tiny muted">${owned.length} of ${total} collected</span><a href="#/shop" class="tiny">Shop</a></div>
+    <div class="inv-grid">
+      ${owned.map((it) => `<button class="inv" data-action="item" data-arg="${it.id}" style="border-color:${G.RARITY[it.rarity].color}">${g.equipped[it.slot] === it.id ? '<span class="eq">ON</span>' : ''}${itemArt(it, 34)}<span>${esc(it.name)}</span></button>`).join('')}
+      ${'<div class="inv empty"></div>'.repeat(pad)}
+    </div>
+    ${owned.length ? '' : '<p class="small muted center" style="margin-top:12px">No gear here yet. Open chests or visit the shop.</p>'}
+    <p class="tiny muted center" style="margin-top:12px">Gear changes how your avatar looks. It never changes XP or stats.</p>`;
+}
+
+function openItem(id) {
+  const it = G.itemById(id);
+  if (!it) return;
+  const g = state.game;
+  const rc = G.RARITY[it.rarity];
+  const on = g.equipped[it.slot] === it.id;
+  const own = g.items.includes(it.id);
+  const preview = avatarSvg({ color: state.profile.color, equipped: { ...g.equipped, [it.slot]: it.id }, classId: g.classId, size: 96 });
+  openModal(`
+    <div class="confirm">
+      <div class="sys-head" style="color:${rc.color}">${rc.name} ${esc(G.SLOTS.find((s) => s.id === it.slot).name)}</div>
+      ${preview}
+      <h2 style="justify-content:center;font-size:22px;color:var(--text);letter-spacing:.04em">${esc(it.name)}</h2>
+      ${own ? (on ? `<button class="btn btn-secondary btn-block" data-action="unequip" data-arg="${it.slot}">Take off</button>` : `<button class="btn btn-primary btn-block" data-action="equip" data-arg="${it.id}">Wear it</button>`) : '<p class="small muted">Not owned yet.</p>'}
+      <button class="btn btn-ghost btn-block" data-action="modal-close">Close</button>
+    </div>`);
+}
+
+// shop
+function renderShop() {
+  const g = state.game;
+  const day = today();
+  const deals = G.dailyDeals(day);
+  const order = Object.keys(G.RARITY);
+  const items = G.ITEMS.filter((it) => it.source === 'chest').sort((a, b) => order.indexOf(a.rarity) - order.indexOf(b.rarity));
+  const row = (it) => {
+    const own = g.items.includes(it.id);
+    const price = G.priceOf(it.id, day);
+    const base = G.RARITY[it.rarity].price;
+    const rc = G.RARITY[it.rarity];
+    return `<div class="shop-item">
+      <span class="shop-art" style="border-color:${rc.color}">${itemArt(it, 34)}</span>
+      <span class="grow"><b>${esc(it.name)}</b>${deals.includes(it.id) ? ' <span class="deal">25% off</span>' : ''}<div class="rar" style="color:${rc.color}">${rc.name} ${esc(G.SLOTS.find((s) => s.id === it.slot).name)}</div></span>
+      ${own ? '<span class="chip chip-good">Owned</span>' : `<button class="btn btn-secondary btn-small" data-action="buy" data-arg="${it.id}" ${g.coins >= price ? '' : 'disabled'}><span class="price">${price < base ? `<s>${fmt(base)}</s>` : ''}${icons.coin}${fmt(price)}</span></button>`}
+    </div>`;
+  };
+  screen.innerHTML = `
+    ${backBar('Shop', 'home', coinPill())}
+    <section class="card plain"><div class="no-money">${icons.shield}<span>No real money here, ever. Everything is bought with coins you earn by training: quests, dungeons, battles, level ups and achievements.</span></div></section>
+    <section class="card">
+      <div class="row-between"><h2 style="margin:0">Daily deals</h2><span class="tiny muted">New deals at midnight</span></div>
+      ${deals.map((id) => row(G.itemById(id))).join('')}
+    </section>
+    <section class="card">
+      <h2>Streak shield</h2>
+      <div class="shop-item">
+        <span class="shop-art" style="border-color:var(--accent-2)">${icons.shield.replace('class="ico"', 'class="ico" style="width:30px;height:30px;color:var(--accent-2)"')}</span>
+        <span class="grow"><b>Streak shield</b><div class="tiny muted">Used by itself when you miss a day your rest day does not cover. You have ${g.shields}.</div></span>
+        <button class="btn btn-secondary btn-small" data-action="buy" data-arg="shield" ${g.coins >= G.SHIELD_PRICE ? '' : 'disabled'}><span class="price">${icons.coin}${G.SHIELD_PRICE}</span></button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>All gear</h2>
+      ${items.map(row).join('')}
+    </section>
+    <p class="tiny muted center">Some gear only comes from story chapters and trials.</p>`;
+}
+
+function confirmBuy(id) {
+  const day = today();
+  const price = G.priceOf(id, day);
+  const name = id === 'shield' ? 'a streak shield' : G.itemById(id).name;
+  openModal(`
+    <div class="confirm">
+      <div class="sys-head">${icons.bag} Shop</div>
+      <h2 style="justify-content:center;color:var(--text);font-size:20px;letter-spacing:.04em">Buy ${esc(name)}?</h2>
+      <p class="small muted">${coinText(price)} coins. You have ${fmt(state.game.coins)}.</p>
+      <button class="btn btn-gold btn-block" data-action="buy-confirm" data-arg="${esc(id)}">Buy</button>
+      <button class="btn btn-ghost btn-block" data-action="modal-close">Cancel</button>
+    </div>`);
+}
+
+// achievements
+function renderAchievements() {
+  const c = gameContext();
+  const list = G.achievementList(c);
+  const done = list.filter((a) => a.earned).length;
+  const titleList = G.titles(state);
+  screen.innerHTML = `
+    ${backBar('Achievements', 'hero', `<span class="chip chip-gold">${done} / ${list.length}</span>`)}
+    <section class="card">
+      <div class="row-between"><h2 style="margin:0">Title</h2><button class="btn btn-secondary btn-small" data-action="pick-title">${titleList.length ? 'Change' : 'None yet'}</button></div>
+      <p class="small" style="margin:6px 0 0">${G.titleName(state) ? `<span class="gold-text">${esc(G.titleName(state))}</span>` : '<span class="muted">No title shown</span>'} <span class="tiny muted">· ${titleList.length} unlocked</span></p>
+    </section>
+    <div class="ach-grid">
+      ${list.map((a) => {
+        const rc = G.RARITY[a.rarity];
+        return `<button class="ach ${a.earned ? 'earned' : ''}" data-action="ach" data-arg="${a.id}" style="${a.earned ? `border-color:${rc.color}` : ''}">
+          ${(a.earned ? icons.trophy : icons.lock).replace('class="ico"', `class="ico" style="color:${a.earned ? rc.color : 'var(--dim)'}"`)}
+          <b>${esc(a.name)}</b>
+          <span class="rar" style="color:${a.earned ? rc.color : 'var(--dim)'}">${rc.name}</span>
+          ${a.earned ? '' : bar(a.have / a.need, 'thin')}
+        </button>`;
+      }).join('')}
+    </div>`;
+}
+
+function openAchievement(id) {
+  const a = G.achievementList(gameContext()).find((x) => x.id === id);
+  if (!a) return;
+  const rc = G.RARITY[a.rarity];
+  openModal(`
+    <div class="confirm">
+      <div class="sys-head" style="color:${rc.color}">${rc.name} achievement</div>
+      ${icons.trophy.replace('class="ico"', `class="ico" style="width:56px;height:56px;color:${a.earned ? rc.color : 'var(--dim)'}"`)}
+      <h2 style="justify-content:center;font-size:22px;color:var(--text);letter-spacing:.04em">${esc(a.name)}</h2>
+      <p class="small muted">${esc(a.desc)}</p>
+      ${a.earned ? `<span class="chip chip-good">${icons.check}Earned ${new Date(a.at).toLocaleDateString('en-IN')}</span>` : `<div style="width:100%">${bar(a.have / a.need, 'gold')}<div class="tiny muted">${typeof a.have === 'number' && a.have % 1 ? a.have.toFixed(1) : fmt(a.have)} / ${fmt(a.need)}</div></div>`}
+      <div class="reward-line" style="justify-content:center">${rewardChips({ coins: G.ACH_COINS[a.rarity] })}${a.title ? `<span class="chip chip-violet">${icons.crown}Title: ${esc(a.title)}</span>` : ''}</div>
+      <button class="btn btn-ghost btn-block" data-action="modal-close">Close</button>
+    </div>`);
+}
+
+// world map
+function renderMap() {
+  const m = G.mapProgress(state);
+  const cls = G.CLASSES[state.game.classId];
+  const factor = G.mapDistanceFactor(state.game);
+  screen.innerHTML = `
+    ${backBar('World map', 'home', coinPill())}
+    <section class="card">
+      <div class="row-between"><div><div class="hd" style="font-size:11px">Distance travelled</div><div class="dsp" style="font-size:34px;margin-top:4px">${m.km.toFixed(1)} <span class="small muted" style="font-family:system-ui">km</span></div></div>${icons.map.replace('class="ico"', 'class="ico" style="width:40px;height:40px;color:var(--accent-2)"')}</div>
+      ${m.next ? `${bar((m.km - (m.current ? m.current.need : 0)) / Math.max(0.1, m.next.need - (m.current ? m.current.need : 0)), 'cyan')}<div class="tiny muted">${Math.max(0, m.next.need - m.km).toFixed(1)} km to ${esc(m.next.name)}</div>` : '<p class="small gold-text">You have explored the whole map.</p>'}
+      <p class="tiny muted" style="margin:6px 0 0">Every GPS run and walk moves you along the map.${factor > 1 ? ` Cardio skills add ${Math.round((factor - 1) * 100)}%.` : ''}${cls && cls.mapFactor ? ` Runner class: zones open after ${Math.round((1 - cls.mapFactor) * 100)}% fewer km.` : ''}</p>
+    </section>
+    <section class="card">
+      <div class="map-wrap">
+        ${m.zones.map((z) => `<div class="zone ${z.reached ? 'reached' : ''} ${m.current && m.current.id === z.id ? 'here' : ''}">
+          <span class="zone-pin">${z.reached ? (m.current && m.current.id === z.id ? icons.star : icons.check) : icons.lock}</span>
+          <span class="zone-body"><h3>${esc(z.name)}</h3><span class="tiny muted">${z.need ? `${z.need} km` : 'Start'}</span>${z.reward ? `<span class="reward-line" style="margin:4px 0 0">${rewardChips(z.reward)}</span>` : ''}</span>
+          ${z.reached && !z.claimed ? `<button class="btn btn-gold btn-small" data-action="claim-zone" data-arg="${z.id}">Claim</button>` : ''}
+        </div>`).join('')}
+      </div>
+    </section>
+    <button class="btn btn-primary btn-block" data-action="go" data-arg="run">${icons.run} Start a run or walk</button>`;
+}
+
+// rank trials
+function renderTrials() {
+  const lvl = level();
+  screen.innerHTML = `
+    ${backBar('Rank trials', 'hero')}
+    <p class="small muted">Your rank comes from your level. A trial proves it: beat your personal bests to earn the "Proven" title, coins and a chest.</p>
+    ${G.TRIALS.map((t) => {
+      const st = G.trialStatus(state, lvl, t.rank);
+      const rk = R.RANKS.find((x) => x.name === t.rank);
+      return `<section class="card" style="border-color:${rk.color}88">
+        <div class="row-between"><div><div class="hd" style="color:${rk.color};font-size:11px">Rank trial · level ${t.level}</div><h3 style="font-size:22px">${t.rank} trial</h3></div>${st.claimed ? `<span class="chip chip-good">${icons.check}Proven</span>` : st.levelOk ? '<span class="chip chip-cyan">Open</span>' : `<span class="chip">${icons.lock}Lv ${t.level}</span>`}</div>
+        <div style="margin-top:8px">${st.reqs.map((q) => `<div class="trial-req ${q.done ? 'done' : ''}">${q.done ? icons.check : icons.hex}<span>${esc(q.label)}</span><span class="tiny muted">Best: ${esc(q.best)}</span>${q.done ? '' : bar(q.frac, 'thin')}</div>`).join('')}</div>
+        <div class="reward-line">${rewardChips(t.reward)}<span class="chip chip-violet">${icons.crown}Proven ${t.rank}</span></div>
+        ${st.passed && !st.claimed ? `<button class="btn btn-gold btn-block" data-action="claim-trial" data-arg="${t.rank}">Claim trial reward</button>` : ''}
+      </section>`;
+    }).join('')}
+    <p class="tiny muted center">Personal bests come from your counted sets and GPS runs.</p>`;
+}
+
+// social (coming soon)
+function renderSocial() {
+  const card = (icon, name, text) => `<section class="card soon-card"><div class="feature"><span class="feature-ic">${icon}</span><span class="grow"><div class="row-between"><h3>${name}</h3><span class="soon-tag">Coming soon</span></div><span class="small muted">${text}</span></span></div></section>`;
+  screen.innerHTML = `
+    ${backBar('Social', 'home')}
+    <p class="small muted">Team play is being designed. Until then, the leaderboard and friend codes are on the Ranks tab.</p>
+    ${card(icons.users, 'Party', 'Train with up to 3 friends and share a daily party goal.')}
+    ${card(icons.hex, 'Guild', 'Join a guild, climb the guild ranking together and chat with members.')}
+    ${card(icons.sword, 'Guild war', 'Weekend battles between guilds, fought with real reps.')}
+    ${card(icons.trophy, 'Arena', 'Head-to-head rep races against players near your level.')}
+    ${card(icons.skull, 'World boss', 'A giant boss everyone attacks together for a few days.')}
+    <button class="btn btn-primary btn-block" data-action="go" data-arg="board">${icons.board} Open the leaderboard</button>`;
+}
+
 // ---------- settings ----------
 function renderSettings() {
   const cfg = serverConfig(state);
@@ -1385,7 +2353,7 @@ function renderSettings() {
     : ui.sync === 'error' ? `Cannot reach the server (${esc(ui.syncError)})`
       : state.server.playerId ? `Connected as ${esc(state.server.registeredName || state.profile.name)}` : 'Connecting';
   screen.innerHTML = `
-    <header class="topbar"><button class="icon-btn" data-action="go" data-arg="profile" aria-label="Back">${icons.back}</button><h1>Settings</h1><span></span></header>
+    <header class="topbar"><button class="icon-btn" data-action="go" data-arg="hero" aria-label="Back">${icons.back}</button><h1>Settings</h1><span></span></header>
     <section class="card">
       <h2>Profile</h2>
       <label class="field"><span>Display name</span><input id="set-name" maxlength="20" value="${esc(state.profile.name)}"></label>
@@ -1462,6 +2430,7 @@ async function deleteEverything() {
       }
     }
   }
+  wiping = true;
   clearState();
   location.hash = '';
   location.reload();
@@ -1515,7 +2484,67 @@ document.addEventListener('click', async (ev) => {
       toast(result === 'granted' ? 'Step counting is on' : 'You can allow step counting later in Settings.', result === 'granted' ? 'good' : '');
       break;
     }
+    case 'onboard-class': ui.onboardStep = 4; renderOnboarding(); window.scrollTo(0, 0); break;
+    case 'onboard-pick-class': ui.onboardClass = arg; renderOnboarding(); break;
     case 'onboard-finish': finishOnboarding(); break;
+    case 'welcome-go': closeModal(); go(state.game.classId ? 'home' : 'class'); break;
+    case 'lu-hero': closeModal(); go('hero'); break;
+    case 'pick-title': openTitlePicker(); break;
+    case 'set-title': state.game.title = arg || null; persist(); closeModal(); render(); break;
+    case 'alloc': if (G.allocate(state, level(), arg)) { persist(); render(); } break;
+    case 'pick-class': ui.pickClass = arg; renderClass(); break;
+    case 'confirm-class':
+      if (ui.pickClass && G.setClass(state.game, ui.pickClass)) {
+        toast(`You are now a ${G.CLASSES[ui.pickClass].name}`, 'good');
+        ui.pickClass = null;
+        persist();
+        go('hero');
+      }
+      break;
+    case 'skill-branch': ui.skillBranch = arg; renderSkills(); break;
+    case 'skill': openSkill(arg); break;
+    case 'unlock-skill':
+      if (G.unlockSkill(state, level(), arg)) {
+        closeModal();
+        toast(`Skill unlocked: ${G.SKILLS.find((x) => x.id === arg).name}`, 'gold');
+        settleGame();
+        render();
+      }
+      break;
+    case 'quest-tab': ui.questTab = arg; renderQuests(); break;
+    case 'claim-chapter': case 'claim-weekly': case 'claim-side': {
+      const c = gameContext();
+      const r = action === 'claim-chapter' ? G.claimChapter(c, arg) : action === 'claim-weekly' ? G.claimWeekly(c, arg) : G.claimSide(c, arg);
+      if (r) { toast(`Reward claimed${r.coins ? `: +${fmt(r.coins)} coins` : ''}${r.chest ? `${r.coins ? ' and' : ':'} a ${r.chest} chest` : ''}${r.item ? `, ${G.itemById(r.item).name}` : ''}`, 'gold'); settleGame(); render(); }
+      break;
+    }
+    case 'dg-tier': ui.dgTier = arg; renderDungeons(); break;
+    case 'dg-enter': enterDungeon(arg); break;
+    case 'open-chest': {
+      const r = G.openNextChest(state.game);
+      if (r) { ui.lastLoot = r; vibrate(120); beep(520, 90); setTimeout(() => beep(1040, 140), 120); }
+      settleGame();
+      renderChest();
+      refreshChrome();
+      window.scrollTo(0, 0);
+      break;
+    }
+    case 'gear-slot': ui.gearSlot = arg; renderGear(); break;
+    case 'item': openItem(arg); break;
+    case 'equip': if (G.equip(state.game, arg)) { persist(); closeModal(); render(); } break;
+    case 'unequip': if (G.unequip(state.game, arg)) { persist(); closeModal(); render(); } break;
+    case 'buy': confirmBuy(arg); break;
+    case 'buy-confirm': {
+      const r = G.buy(state.game, arg, today());
+      closeModal();
+      if (r.ok) { toast(arg === 'shield' ? 'Streak shield bought' : `${G.itemById(arg).name} is yours`, 'good'); settleGame(); }
+      else toast(r.reason === 'coins' ? 'Not enough coins yet' : r.reason === 'owned' ? 'You already own this' : 'Not for sale', 'bad');
+      render();
+      break;
+    }
+    case 'ach': openAchievement(arg); break;
+    case 'claim-zone': { const r = G.claimZone(state, arg); if (r) { toast(`Zone reward claimed: +${fmt(r.coins)} coins and a ${r.chest} chest`, 'gold'); settleGame(); render(); } break; }
+    case 'claim-trial': { const r = G.claimTrial(state, level(), arg); if (r) { toast(`Proven ${arg}! +${fmt(r.coins)} coins and a ${r.chest} chest`, 'gold'); settleGame(); render(); } break; }
     case 'dismiss-note': state.server.nameNote = null; persist(); render(); break;
     case 'dismiss-ios-tip': state.settings.iosTipDismissed = true; persist(); render(); break;
     case 'start': stopCamera(); workout = null; go(`workout/${arg}`); break;
@@ -1582,7 +2611,7 @@ document.addEventListener('click', async (ev) => {
       const amount = Number(document.getElementById('log-amount').value || 0);
       addManual(document.getElementById('log-type').value, amount, document.getElementById('log-note').value);
       toast('Saved to history. Typed-in workouts earn no XP.');
-      go('profile');
+      go('hero');
       break;
     }
     case 'delete-all':
@@ -1636,7 +2665,7 @@ window.RepRankApp = {
       else exitWorkout();
       return true;
     }
-    if (name !== 'home') { go(['settings', 'history', 'log', 'rules'].includes(name) ? 'profile' : 'home'); return true; }
+    if (name !== 'home') { go(HERO_SCREENS.includes(name) ? 'hero' : name === 'dungeon' ? 'dungeons' : 'home'); return true; }
     return false;
   },
   // Exposed for tests.
@@ -1645,9 +2674,19 @@ window.RepRankApp = {
   _sync: () => sync(),
   _pollRun: () => pollRun(),
   _webRun: webRun,
+  _G: G,
 };
 
 // ---------- start ----------
+if (state.profile && !state.game.welcomed) {
+  // Players from version 1: a welcome gift for the game update. Their XP and history are untouched.
+  state.game.welcomed = true;
+  state.game.coins += 100;
+  G.addChest(state.game, 'bronze', 'RepRank 2.0 gift');
+  ui.showWelcome = true;
+  persist();
+}
+if (state.profile) settleGame({ quiet: true });
 if (!native.available && 'serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }

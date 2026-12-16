@@ -250,6 +250,8 @@ export const webRun = {
   stop() {
     if (!run) return;
     tick();
+    const last = run.steps[run.steps.length - 1];
+    if (run.active && (!last || last[1] !== run.stepCount)) run.steps.push([now(), run.stepCount]); // the final count, even within a second of the last reading
     detach();
     run.active = false;
     run.endedAt = now();
