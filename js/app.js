@@ -7,6 +7,9 @@ import { avatarSvg, itemArt } from './avatar.js';
 import { monsterSvg } from './monsters.js';
 import { helpTopics } from './help.js';
 import { checkPasscode, maxOut, MAX_LEVEL } from './maxout.js';
+import * as N from './nutrition.js';
+import { RoutineRunner, ROUTINES, figureSvg, placeOutline, drawOutline } from './routine.js';
+import { SlashGame, SLASH, paySlash, slashCoinsToday, foodIcon, GOOD_FOODS, JUNK_FOODS } from './slash.js';
 import { loadState, saveState, getDay, clearState, uuid, defaultState } from './store.js';
 import { api, serverConfig } from './api.js';
 import { native } from './native.js';
@@ -17,7 +20,7 @@ import { icons, logo } from './icons.js';
 import { analyzeTrack, validateRun, runXp, formatDuration, formatPace, formatKm } from './run.js';
 import { webRun } from './webrun.js';
 
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.1.0';
 const COLORS = ['#7c5cff', '#22d3ee', '#34d399', '#f59e0b', '#f43f5e', '#e879f9'];
 const NAME_RE = /^[A-Za-z0-9 _.-]{2,20}$/;
 const MANUAL_TYPES = [
@@ -35,6 +38,7 @@ const MANUAL_TYPES = [
 ];
 
 const state = loadState();
+state.nutrition = N.normaliseNutrition(state.nutrition); // Nutrition zone choices (no XP)
 const ui = {
   onboardStep: 1,
   draftName: '',
@@ -442,6 +446,12 @@ function go(path) {
   else location.hash = `#/${path}`;
 }
 
+const FOOD_TABS = [
+  { id: 'food', label: 'Food', icon: icons.plate },
+  { id: 'recipes', label: 'Recipes', icon: icons.pot },
+  { id: 'proteins', label: 'Proteins', icon: icons.jar },
+  { id: 'slash', label: 'Game', icon: icons.blade },
+];
 const TABS = [
   { id: 'home', label: 'Hub', icon: icons.hex },
   { id: 'quests', label: 'Quests', icon: icons.scroll },
@@ -453,6 +463,8 @@ const TABS = [
 const HERO_SCREENS = ['profile', 'settings', 'history', 'log', 'rules', 'help', 'maxout', 'class', 'skills', 'gear', 'achievements', 'trials'];
 
 function tabFor(name) {
+  if (name === 'recipe') return 'recipes';
+  if (ZONE_FOOD.includes(name)) return name;
   if (HERO_SCREENS.includes(name) || name === 'hero') return 'hero';
   if (name === 'dungeon' || name === 'dungeons') return 'dungeons';
   if (name === 'quests' || name === 'board') return name;
@@ -461,14 +473,16 @@ function tabFor(name) {
 
 function refreshChrome() {
   const { name } = currentRoute();
-  const showTabs = !!state.profile && name !== 'workout';
+  const routineLive = name === 'routine' && routineRun && (routineRun.phase === 'live' || routineRun.phase === 'loading');
+  const showTabs = !!state.profile && name !== 'workout' && name !== 'portal' && name !== 'slash' && !routineLive;
   tabbar.hidden = !showTabs;
   document.body.classList.toggle('with-tabs', showTabs);
+  document.body.classList.toggle('zone-food', ZONE_FOOD.includes(name));
   if (showTabs) {
     const active = tabFor(name);
     const al = alerts();
     const dot = { quests: al.quests, hero: al.hero };
-    tabbar.innerHTML = TABS.map((t) => `<button class="tab ${active === t.id ? 'active' : ''}" data-action="go" data-arg="${t.id}">${t.icon}<span>${t.label}</span>${dot[t.id] ? '<i class="dot"></i>' : ''}</button>`).join('');
+    tabbar.innerHTML = (ZONE_FOOD.includes(name) ? FOOD_TABS : TABS).map((t) => `<button class="tab ${active === t.id ? 'active' : ''}" data-action="go" data-arg="${t.id}">${t.icon}<span>${t.label}</span>${dot[t.id] ? '<i class="dot"></i>' : ''}</button>`).join('');
   }
   const pill = document.getElementById('sync-pill');
   if (pill) pill.innerHTML = syncPill();
@@ -486,12 +500,16 @@ function render() {
   if (name !== 'run') { ui.runResult = null; stopRunPolling(); stopWebRunPolling(); pocketOff(); if (!native.runActive() && !webRun.active()) ui.pendingRunDungeon = null; }
   if (name !== 'home') stopHubTimer();
   if (name !== 'chest') ui.lastLoot = null;
+  if (name !== 'slash') stopSlash();
+  if (name !== 'routine') { if (routineRun) { stopRoutineCamera(); routineRun = null; } ui.afterRoutine = null; }
   const view = {
     home: renderHub, train: renderTrain, workout: renderWorkout, board: renderBoard, profile: renderHero, hero: renderHero,
     settings: renderSettings, history: renderHistory, log: renderLog, rules: () => renderHelp('xp'), help: renderHelp, maxout: renderMaxOut, run: renderRun,
     quests: renderQuests, dungeons: renderDungeons, dungeon: renderDungeonBrief, class: renderClass, skills: renderSkills,
     gear: renderGear, shop: renderShop, chest: renderChest, achievements: renderAchievements, map: renderMap,
     trials: renderTrials, social: renderSocial,
+    portal: renderPortal, food: renderFood, recipes: renderRecipes, recipe: renderRecipe, proteins: renderProteins, slash: renderSlash,
+    routine: renderRoutine,
   }[name] || renderHub;
   view(arg);
   refreshChrome();
@@ -685,7 +703,7 @@ function renderHub() {
   const tile = (route, icon, label, dot = 0, extra = '') => `<button class="menu-tile ${extra}" data-action="go" data-arg="${route}">${icon}<span>${label}</span>${dot ? `<i class="dot">${dot}</i>` : ''}</button>`;
   const needed = new Set(q.tasks.filter((t) => t.done < t.target).map((t) => t.id));
   screen.innerHTML = `
-    <header class="topbar"><div class="brand">${logo(24)}<span>XPedition</span></div><div id="sync-pill">${syncPill()}</div></header>
+    <header class="topbar"><button class="icon-btn" data-action="go" data-arg="portal" aria-label="Home screen">${icons.hex}</button><div class="brand">${logo(24)}<span>XPedition</span></div><div class="row topbar-right"><div id="sync-pill">${syncPill()}</div>${zoneSwitch('food')}</div></header>
     ${note}${flagged}${iosInstallTip()}
     ${runOn ? `<section class="card notice run-banner"><div class="row-between"><div class="row">${icons.run}<b>Run in progress</b></div><button class="btn btn-primary btn-small" data-action="go" data-arg="run">Open</button></div></section>` : ''}
     <section class="hud hero">
@@ -703,6 +721,7 @@ function renderHub() {
       <button class="res res-shield" data-action="go" data-arg="shop">${icons.shield}<span class="res-val"><b>${g.shields}</b><span>shields</span></span></button>
     </div>
     ${g.classId ? '' : `<button class="card feature gold" data-action="go" data-arg="class"><span class="feature-ic">${icons.sword}</span><span class="grow"><span class="chapter-no">New</span><h3>Choose your class</h3><span class="tiny muted">Striker, Runner or Guardian. It sets your battle bonus.</span></span></button>`}
+    ${routineRow(d, q)}
     <section class="card quest ${d.questDone ? 'done' : ''}">
       <div class="row-between"><h2 style="margin:0">Daily quest</h2>${d.questDone ? '<span class="chip chip-good">Cleared</span>' : `<span class="timer">${icons.clock}<span id="hub-timer">${untilMidnight()}</span></span>`}</div>
       ${questRows(q)}
@@ -835,6 +854,7 @@ function renderWorkout(kind) {
     screen.innerHTML = `
       <section class="workout-setup">
         <header class="topbar"><button class="icon-btn" data-action="wk-exit" aria-label="Back">${icons.back}</button><h1>${dg ? esc(dg.name) : ex.name}</h1><span></span></header>
+        ${warmPrompt(dg ? `dungeon/${dg.id}` : `workout/${kind}`)}
         ${dg ? `<section class="card red"><div class="feature"><span class="dg-mon">${monsterSvg({ family: dg.family, color: dg.color, boss: true, size: 54 })}</span><span class="grow"><span class="hd" style="color:#fb7185;font-size:11px">Boss: ${esc(dg.boss)}</span><h3>${esc(G.dungeonGoal(dg))}</h3><span class="tiny muted">The timer starts when the camera first sees you. Starting the camera uses 1 key.</span></span></div></section>` : ''}
         ${PLACEMENT_SVG}
         <ol class="steps-list">
@@ -1782,6 +1802,7 @@ function activityTitle(a) {
   if (a.kind === 'steps') return `${fmt(a.amount)} steps`;
   if (a.kind === 'run') return `${a.mode === 'run' ? 'Run' : 'Walk'}: ${formatKm(a.amount)} km in ${formatDuration(a.durationMs)}`;
   if (a.kind === 'quest') return 'Daily quest complete';
+  if (R.ROUTINE_RULE[a.kind]) return `${R.ROUTINE_RULE[a.kind].name}: ${a.amount} moves in ${formatDuration(a.durationMs)}`;
   if (a.kind === 'plank') return `Plank: ${a.amount} seconds`;
   const ex = R.EXERCISES[a.kind];
   return ex ? `${a.amount} ${a.amount === 1 ? ex.single : ex.name.toLowerCase()}` : a.kind;
@@ -1794,8 +1815,9 @@ function activityRow(a) {
     : a.xp > 0 ? `<b class="gold-text">+${a.xp} XP</b>` : `<span class="tiny muted">${{
       too_fast: 'No XP: too fast', low_confidence: 'No XP: not visible', too_many: 'No XP: too long', vehicle: 'No XP: vehicle speed',
       steps_mismatch: 'No XP: steps did not match', no_step_sensor: 'No XP: no step counter', short: 'No XP: too short',
+      unfinished: 'No XP: not finished', rushed: 'No XP: rushed', done_today: 'Done today already',
     }[a.reason] || 'No XP: daily limit'}</span>`;
-  const icon = a.manual ? icons.plus : (icons[a.kind] || icons.train);
+  const icon = a.manual ? icons.plus : (icons[{ warmup: 'stretch', recovery: 'leaf' }[a.kind] || a.kind] || icons.train);
   return `<div class="act-row"><span class="act-icon">${icon}</span><span class="act-text"><b>${esc(activityTitle(a))}</b><span class="tiny muted">${esc(a.day)}, ${esc(time)}${a.note ? `, ${esc(a.note)}` : ''}</span></span>${right}</div>`;
 }
 
@@ -1988,6 +2010,661 @@ async function maxOutNow() {
   persist();
   toast(`Account maxed out: level ${MAX_LEVEL}, everything unlocked.`, 'gold');
   go('hub');
+}
+
+// ==================== Home screen: choose a zone ====================
+const ZONE_FOOD = ['food', 'recipes', 'recipe', 'proteins', 'slash'];
+const nut = () => state.nutrition;
+const fmtG = (x) => (Math.round(x * 10) / 10).toString();
+const NUTRI_DISCLAIMER = 'This is not medical advice. If you have kidney problems, are pregnant, or are under 18, ask a doctor before using protein powder.';
+
+function portalFront(rot) {
+  return (((Math.round(rot / 180) % 2) + 2) % 2) === 0 ? 'levelup' : 'food';
+}
+
+function plateSvg(size = 180, sel = null, interactive = false) {
+  const cx = 50; const cy = 50; const r = 41;
+  let a0 = -Math.PI / 2;
+  const segs = N.PLATE.map((p) => {
+    const a1 = a0 + p.share * Math.PI * 2;
+    const large = a1 - a0 > Math.PI ? 1 : 0;
+    const mid = (a0 + a1) / 2;
+    const off = sel === p.id ? 3.5 : 0;
+    const d = `M${cx} ${cy} L${(cx + r * Math.cos(a0)).toFixed(2)} ${(cy + r * Math.sin(a0)).toFixed(2)} A${r} ${r} 0 ${large} 1 ${(cx + r * Math.cos(a1)).toFixed(2)} ${(cy + r * Math.sin(a1)).toFixed(2)} Z`;
+    a0 = a1;
+    return `<path class="plate-seg ${sel && sel !== p.id ? 'dim' : ''}" d="${d}" fill="${p.color}" transform="translate(${(off * Math.cos(mid)).toFixed(2)} ${(off * Math.sin(mid)).toFixed(2)})"${interactive ? ` data-action="plate-sel" data-arg="${p.id}"` : ''}><title>${esc(p.name)}</title></path>`;
+  }).join('');
+  return `<svg class="plate-svg" width="${size}" height="${size}" viewBox="-6 -6 112 112" role="img" aria-label="Balanced plate">
+    <circle cx="50" cy="50" r="50" fill="#1b2135" stroke="rgba(255,255,255,0.18)" stroke-width="1.2"/>
+    <circle cx="50" cy="50" r="44.5" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+    ${segs}
+    <circle cx="50" cy="50" r="11" fill="#0f1320" stroke="rgba(255,255,255,0.15)"/>
+    <path d="M45.5 50h9M50 45.5v9" stroke="#ffc857" stroke-width="2" stroke-linecap="round"/>
+  </svg>`;
+}
+
+function renderPortal() {
+  const lp = R.levelProgress(state.totals.xp);
+  const d = getDay(state, today());
+  const rIdx = R.rankIndexForLevel(lp.level);
+  const q = R.questProgress(d, rIdx);
+  const qDone = q.tasks.filter((t) => t.done >= t.target).length;
+  const n = nut();
+  const need = N.proteinNeed(n.weight, n.activity);
+  const pToday = N.dayProtein(n.log[today()]);
+  const rot = ui.portalRot || 0;
+  const front = portalFront(rot);
+  screen.innerHTML = `
+    <section class="portal">
+      <header class="portal-head">
+        <div class="brand">${logo(26)}<span>XPedition</span></div>
+        <div class="portal-me"><span class="portal-pic">${heroPic(34)}</span><span><b>${esc(state.profile.name)}</b><span class="tiny muted">Lv ${lp.level} · ${R.RANKS[rIdx].name}</span></span></div>
+      </header>
+      <div class="portal-title"><span class="sys-head">${icons.hex} System</span><h1 class="dsp">Choose your zone</h1></div>
+      <div class="portal-stage" id="portal-stage">
+        <div class="portal-sway">
+          <div class="portal-ring" id="portal-ring" style="transform: rotateY(${rot}deg)">
+            <button class="portal-panel zone-lvl ${front === 'levelup' ? 'is-front' : ''}" data-action="portal-enter" data-arg="levelup" aria-label="Enter the Level Up Zone">
+              <span class="pp-glow"></span>
+              <span class="pp-art pp-art-lvl"><span class="pp-hero">${heroPic(96)}</span><span class="pp-mon">${monsterSvg({ family: 'imp', color: '#fb7185', boss: false, size: 62 })}</span></span>
+              <span class="pp-kicker">Zone 1</span>
+              <span class="pp-title">Level Up Zone</span>
+              <span class="pp-sub">Train · battle · level up</span>
+              <span class="pp-stats"><span>Lv ${lp.level}</span><span>${currentStreak().streak} day streak</span><span>Quest ${qDone}/${q.tasks.length}</span></span>
+              <span class="pp-enter">Enter</span>
+            </button>
+            <button class="portal-panel zone-food ${front === 'food' ? 'is-front' : ''}" data-action="portal-enter" data-arg="food" aria-label="Enter the Nutrition zone">
+              <span class="pp-glow"></span>
+              <span class="pp-art">${plateSvg(118)}</span>
+              <span class="pp-kicker">Zone 2</span>
+              <span class="pp-title">Nutrition</span>
+              <span class="pp-sub">Plate · protein · recipes</span>
+              <span class="pp-stats"><span>${need ? `${fmtG(pToday)} / ${need.grams} g protein` : 'Set your protein goal'}</span><span>Plate Slash</span></span>
+              <span class="pp-enter">Enter</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="portal-nav">
+        <button class="icon-btn" data-action="portal-rot" data-arg="-1" aria-label="Turn left">${icons.back}</button>
+        <span class="portal-dots"><i class="${front === 'levelup' ? 'on' : ''}"></i><i class="${front === 'food' ? 'on' : ''}"></i></span>
+        <button class="icon-btn flip-x" data-action="portal-rot" data-arg="1" aria-label="Turn right">${icons.back}</button>
+      </div>
+      <p class="tiny muted center">Swipe to turn · tap the front panel to enter</p>
+    </section>`;
+  bindPortalDrag();
+}
+
+function setPortalRot(rot) {
+  ui.portalRot = rot;
+  const ring = document.getElementById('portal-ring');
+  if (!ring) return;
+  ring.style.transform = `rotateY(${rot}deg)`;
+  const front = portalFront(rot);
+  ring.querySelector('.zone-lvl').classList.toggle('is-front', front === 'levelup');
+  ring.querySelector('.zone-food').classList.toggle('is-front', front === 'food');
+  document.querySelectorAll('.portal-dots i').forEach((el, i) => el.classList.toggle('on', (i === 0) === (front === 'levelup')));
+}
+
+function bindPortalDrag() {
+  const stage = document.getElementById('portal-stage');
+  const ring = document.getElementById('portal-ring');
+  if (!stage || !ring) return;
+  let start = null;
+  stage.addEventListener('pointerdown', (e) => {
+    start = { x: e.clientX, rot: ui.portalRot || 0, moved: false };
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    if (Math.abs(dx) > 6) {
+      start.moved = true;
+      ring.classList.add('dragging');
+      ring.style.transform = `rotateY(${start.rot + dx * 0.6}deg)`;
+    }
+  });
+  const end = (e) => {
+    if (!start) return;
+    const dx = (e.clientX ?? start.x) - start.x;
+    ring.classList.remove('dragging');
+    if (start.moved) {
+      ui.portalDragged = Date.now();
+      setPortalRot(Math.abs(dx) > 40 ? start.rot + (dx > 0 ? 180 : -180) : start.rot);
+    }
+    start = null;
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
+  stage.addEventListener('pointerleave', end);
+}
+
+function portalEnter(zone) {
+  if (ui.portalDragged && Date.now() - ui.portalDragged < 300) return;
+  const front = portalFront(ui.portalRot || 0);
+  if (zone !== front) { setPortalRot((ui.portalRot || 0) + 180); return; }
+  const panel = document.querySelector(`.portal-panel.${zone === 'levelup' ? 'zone-lvl' : 'zone-food'}`);
+  if (panel) panel.classList.add('entering');
+  setTimeout(() => go(zone === 'levelup' ? 'home' : 'food'), 260);
+}
+
+function zoneSwitch(to) {
+  return to === 'food'
+    ? `<button class="zone-switch" data-action="go" data-arg="food" aria-label="Switch to the Nutrition zone">${icons.swap}<span>Nutrition</span></button>`
+    : `<button class="zone-switch" data-action="go" data-arg="home" aria-label="Switch to the Level Up Zone">${icons.swap}<span>Level Up</span></button>`;
+}
+
+function zoneTop(icon, title, right = zoneSwitch('home')) {
+  return `<header class="topbar zone-top"><button class="icon-btn" data-action="go" data-arg="portal" aria-label="Home screen">${icons.hex}</button><div class="brand">${icon}<span>${title}</span></div>${right}</header>`;
+}
+
+// ==================== Nutrition zone ====================
+function renderFood() {
+  const n = nut();
+  const need = N.proteinNeed(n.weight, n.activity);
+  const log = n.log[today()] || [];
+  const have = N.dayProtein(log);
+  const sel = ui.plateSel || null;
+  const seg = N.PLATE.find((p) => p.id === sel);
+  const gap = need ? Math.max(0, Math.round(need.grams - have)) : null;
+  const made = log.filter((e) => e.id.startsWith('recipe:'));
+  screen.innerHTML = `
+    ${zoneTop(icons.leaf, 'Nutrition')}
+    <section class="card nutri-plate">
+      <div class="row-between"><h2 style="margin:0">Balanced plate</h2><span class="chip">ICMR-NIN</span></div>
+      <p class="small muted">What does a balanced plate look like? Tap a part of the plate.</p>
+      <div class="plate-wrap">${plateSvg(176, sel, true)}
+        <ul class="plate-legend">${N.PLATE.map((p) => `<li><button class="${sel === p.id ? 'on' : ''}" data-action="plate-sel" data-arg="${p.id}"><i style="background:${p.color}"></i><span><b>${esc(p.name)}</b><span class="tiny muted">${esc(p.role)} · ${Math.round(p.share * 100)}%</span></span></button></li>`).join('')}</ul>
+      </div>
+      ${seg ? `<div class="plate-text" style="border-color:${seg.color}"><b>${esc(seg.name)}</b><p class="small">${esc(seg.text)}</p></div>` : `<p class="small plate-extra">${esc(N.PLATE_EXTRAS)}</p>`}
+    </section>
+    <section class="card">
+      <h2>What is your weight?</h2>
+      <div class="weight-row">
+        <label class="field"><span>Weight (kg)</span><input id="nut-weight" type="number" inputmode="decimal" min="25" max="250" step="0.5" value="${n.weight || ''}" placeholder="e.g. 65"></label>
+        <button class="btn btn-secondary" data-action="nut-weight">Save</button>
+      </div>
+      <div class="choice-list">${N.ACTIVITY.map((a) => `<button class="choice ${n.activity === a.id ? 'on' : ''}" data-action="nut-activity" data-arg="${a.id}"><b>${esc(a.label)}</b><span class="tiny muted">${esc(a.detail)}</span></button>`).join('')}</div>
+      ${need ? `<div class="need-box"><span class="tiny muted">Daily protein (estimate)</span><b class="dsp" id="need-g">${need.grams} g</b><span class="tiny muted">Range ${need.low} to ${need.high} g · about ${need.activity.factor} g per kg body weight</span></div>`
+        : '<p class="small muted">Enter your weight to see how much protein you need a day.</p>'}
+    </section>
+    <section class="card">
+      <div class="row-between"><h2 style="margin:0">Today's protein</h2><span class="dsp protein-today" id="protein-today">${fmtG(have)} g${need ? ` / ${need.grams} g` : ''}</span></div>
+      ${need ? bar(Math.min(1, have / need.grams), have >= need.grams ? 'good' : 'cyan') : ''}
+      <p class="small muted">Tap what you ate today to add it. Values are approximate.</p>
+      <div class="food-chips">${N.QUICK_FOODS.map((f) => {
+        const e = log.find((x) => x.id === f.id);
+        const c = e ? e.n : 0;
+        return `<div class="food-chip ${c ? 'on' : ''}"><button class="fc-add" data-action="food-add" data-arg="${f.id}"><b>${esc(f.name)}</b><span class="tiny muted">${esc(f.portion)} · ${f.protein} g</span></button>${c ? `<span class="fc-n">×${c}</span><button class="fc-minus" data-action="food-sub" data-arg="${f.id}" aria-label="Remove one ${esc(f.name)}">−</button>` : ''}</div>`;
+      }).join('')}</div>
+      ${made.length ? `<div class="made-list"><span class="tiny muted">From recipes</span>${made.map((e) => { const r = N.recipeById(e.id.slice(7)); return `<div class="row-between"><span class="small">${esc(r ? r.name : 'Recipe')} ×${e.n} · ${fmtG(e.g * e.n)} g</span><button class="fc-minus" data-action="food-sub" data-arg="${e.id}" aria-label="Remove">−</button></div>`; }).join('')}</div>` : ''}
+      ${need ? (gap >= 10
+        ? `<div class="gap-box"><p class="small"><b>You are about ${gap} g short on protein.</b> Try a one-scoop recipe?</p><p class="dsp gap-q">Sweet or savoury?</p><div class="row"><button class="btn btn-gold" data-action="go-recipes" data-arg="sweet">Sweet</button><button class="btn btn-secondary" data-action="go-recipes" data-arg="savoury">Savoury</button></div></div>`
+        : `<p class="small good-text gap-ok">${have >= need.grams ? 'Nice! You have reached today\'s target.' : 'Nice! You are close to today\'s target.'}</p>`) : ''}
+    </section>
+    <section class="card tip small">${icons.info}<p><b>Food first, then the scoop.</b> Dal, paneer, curd, eggs and sprouts are the best sources of protein. Use a scoop when you are short. ${NUTRI_DISCLAIMER}</p></section>
+    <div class="menu-grid zone-grid">
+      <button class="menu-tile" data-action="go" data-arg="recipes">${icons.pot}<span>Recipes</span></button>
+      <button class="menu-tile" data-action="go" data-arg="proteins">${icons.jar}<span>Proteins</span></button>
+      <button class="menu-tile" data-action="go" data-arg="slash">${icons.blade}<span>Plate Slash</span></button>
+      <button class="menu-tile" data-action="go" data-arg="help/nutrition">${icons.info}<span>How it works</span></button>
+    </div>`;
+}
+
+function renderRecipes() {
+  const n = nut();
+  const taste = n.taste || '';
+  const open = ui.pantryOpen ?? n.have.length === 0;
+  const list = N.matchRecipes(n.have, taste || null);
+  const chips = (ids) => ids.map((id) => { const ing = N.ingredientById(id); return `<button class="pchip ${n.have.includes(id) ? 'on' : ''}" data-action="pantry" data-arg="${id}">${esc(ing.name)}</button>`; }).join('');
+  screen.innerHTML = `
+    ${zoneTop(icons.pot, 'Recipes')}
+    <section class="card">
+      <div class="row-between"><h2 style="margin:0">What's in your kitchen?</h2><button class="link-btn" data-action="pantry-toggle">${open ? 'Done' : `Edit · ${n.have.length} items`}</button></div>
+      ${open ? N.GROUPS.map((g) => `<div class="pgroup"><span class="tiny muted">${esc(g.name)}</span><div class="pchips">${chips(N.INGREDIENTS.filter((i) => i.group === g.id).map((i) => i.id))}</div></div>`).join('')
+        : `<div class="pchips">${n.have.length ? chips(n.have) : '<span class="small muted">Nothing selected yet.</span>'}</div>`}
+      <button class="pchip soon" disabled>${icons.camera}<span>Find ingredients from a photo · coming soon</span></button>
+      <p class="tiny muted">Always assumed to be at home: ${esc(N.PANTRY)}.</p>
+    </section>
+    <div class="seg taste-seg">${[['sweet', 'Sweet'], ['savoury', 'Savoury'], ['', 'Both']].map(([id, label]) => `<button class="${taste === id ? 'active' : ''}" data-action="nut-taste" data-arg="${id}">${label}</button>`).join('')}</div>
+    <p class="tiny muted">Every recipe uses exactly one scoop of Tata 1mg protein. Recipes you can make with what you have come first.</p>
+    <div class="recipe-list">${list.map(({ recipe, missing }) => recipeCard(recipe, missing)).join('')}</div>`;
+}
+
+function recipeCard(r, missing) {
+  const t = N.recipeTotals(r, N.productFor(r, nut().myProtein).id);
+  return `<button class="card recipe-card" data-action="go" data-arg="recipe/${r.id}">
+    <span class="rc-top"><span class="chip ${r.taste === 'sweet' ? 'chip-gold' : 'chip-cyan'}">${r.taste === 'sweet' ? 'Sweet' : 'Savoury'}</span><span class="tiny muted rc-time">${icons.clock}${r.mins} min · makes ${r.serves}</span></span>
+    <span class="rc-name">${esc(r.name)}</span>
+    <span class="rc-protein"><b class="dsp">${fmtG(t.perServing)} g</b><span class="tiny muted">protein per ${r.servingName}</span></span>
+    <span class="tiny ${missing.length ? 'muted' : 'good-text'}">${missing.length ? `Missing: ${missing.map((id) => esc(N.ingredientById(id).name)).join(', ')}` : 'You have everything'}</span>
+  </button>`;
+}
+
+function renderRecipe(id) {
+  const r = N.recipeById(id);
+  if (!r) { go('recipes'); return; }
+  const n = nut();
+  const pick = ui.recipeProduct && ui.recipeProduct[r.id];
+  const pid = pick && r.fits.includes(pick) ? pick : N.productFor(r, n.myProtein).id;
+  const t = N.recipeTotals(r, pid);
+  const p = t.product;
+  screen.innerHTML = `
+    ${backBar(esc(r.name), 'recipes')}
+    <section class="card">
+      <div class="rc-top"><span class="chip ${r.taste === 'sweet' ? 'chip-gold' : 'chip-cyan'}">${r.taste === 'sweet' ? 'Sweet' : 'Savoury'}</span><span class="tiny muted rc-time">${icons.clock}${r.mins} min · makes ${r.serves} ${r.servingName}${r.serves > 1 ? 's' : ''}</span></div>
+      <div class="hd" style="font-size:11px;margin:12px 0 6px">Protein scoop</div>
+      <div class="prod-pick">${r.fits.map((fid) => { const q = N.productById(fid); return `<button class="prod-chip ${fid === pid ? 'on' : ''}" data-action="recipe-product" data-arg="${r.id}:${fid}"><i style="background:${q.color}"></i><span><b>${esc(q.line)}</b><span class="tiny muted">${esc(q.flavour)}</span></span></button>`; }).join('')}</div>
+      ${r.taste === 'savoury' && p.id === 'uc_vanilla' ? `<p class="tiny muted savoury-note">${icons.info}Vanilla Bean is the mildest Tata 1mg flavour, so it blends into savoury food. Unflavoured protein works even better.</p>` : ''}
+    </section>
+    <section class="card">
+      <h2>Ingredients</h2>
+      <ul class="ing-list"><li><b>1 scoop</b><span>${esc(N.productName(p))}</span></li>${r.items.map(([iid, q]) => `<li><b>${esc(N.qtyLabel(iid, q))}</b><span>${esc(N.ingredientById(iid).name)}</span></li>`).join('')}</ul>
+    </section>
+    <section class="card"><h2>How to make it</h2><ol class="steps-list">${r.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></section>
+    <section class="card protein-card">
+      <h2>Protein in this recipe</h2>
+      <table class="table protein-table">
+        <tr><th>Ingredient</th><th>Amount</th><th>Protein</th></tr>
+        ${t.lines.map((l, i) => `<tr class="${i === 0 ? 'scoop' : ''}"><td>${esc(i === 0 ? `Tata 1mg ${p.line} (${p.flavour})` : l.name)}</td><td>${esc(l.qty)}</td><td>${fmtG(l.protein)} g</td></tr>`).join('')}
+        ${t.main ? `<tr class="sub"><td colspan="2">Subtotal: scoop + ${esc(t.main.name.toLowerCase())}</td><td>${fmtG(t.subtotal)} g</td></tr>` : ''}
+        <tr class="tot"><td colspan="2">Total</td><td>${fmtG(t.total)} g</td></tr>
+        ${r.serves > 1 ? `<tr class="per"><td colspan="2">Per ${r.servingName} (makes ${r.serves})</td><td>${fmtG(t.perServing)} g</td></tr>` : ''}
+      </table>
+      <p class="tiny muted">Scoop: ${p.protein} g protein per serving from Tata 1mg's product page. Other ingredients: approximate values from common food tables. Check your pack label.</p>
+    </section>
+    <button class="btn btn-gold btn-block" data-action="open-1mg" data-arg="${p.id}">${icons.jar} Get ${esc(p.line)} on Tata 1mg</button>
+    <button class="btn btn-secondary btn-block" data-action="food-add-recipe" data-arg="${r.id}:${t.perServing}">I had this: add ${fmtG(t.perServing)} g to today</button>
+    <p class="tiny muted">${esc(NUTRI_DISCLAIMER)} ${p.base === 'whey' ? 'This protein contains milk.' : p.base === 'egg' ? 'This protein contains egg.' : 'This protein is vegan.'}</p>`;
+}
+
+function renderProteins() {
+  const my = nut().myProtein;
+  const lines = [...new Set(N.PRODUCTS.map((p) => p.line))];
+  screen.innerHTML = `
+    ${zoneTop(icons.jar, 'Proteins')}
+    <p class="small muted">Every recipe uses one scoop of one of these Tata 1mg proteins. Choose yours and recipes will use it when it suits them.</p>
+    ${lines.map((line) => `<section class="card"><h2>${esc(line)}</h2>${N.PRODUCTS.filter((p) => p.line === line).map((p) => `
+      <div class="prod-row">
+        <span class="prod-tub" style="--c:${p.color}">${icons.jar}</span>
+        <span class="grow"><b>${esc(p.flavour)}</b><span class="tiny">${p.protein} g protein per serving · ${esc(N.BASE_LABEL[p.base])}</span><span class="tiny muted">${esc(p.notes)}</span></span>
+        <span class="prod-acts"><button class="chip ${my === p.id ? 'chip-good' : ''}" data-action="my-protein" data-arg="${p.id}">${my === p.id ? `${icons.check}Mine` : 'Choose'}</button><button class="link-btn" data-action="open-1mg" data-arg="${p.id}">View</button></span>
+      </div>`).join('')}</section>`).join('')}
+    <p class="tiny muted">Protein per serving as listed on Tata 1mg's product pages. Always check the label on your pack.</p>`;
+}
+
+// ---------- Plate Slash ----------
+let slash = null;
+
+function renderSlash() {
+  stopSlash();
+  const g = state.game;
+  const coins = slashCoinsToday(g, today());
+  screen.innerHTML = `
+    <section class="slash">
+      <header class="topbar"><button class="icon-btn" data-action="go" data-arg="food" aria-label="Back">${icons.back}</button><h1>Plate Slash</h1><span class="slash-coins" id="slash-coins">${icons.coin}${coins}/${SLASH.dailyCoins}</span></header>
+      <div class="slash-stage" id="slash-stage">
+        <canvas id="slash-canvas"></canvas>
+        <div class="slash-hud" id="slash-hud" hidden><span class="sl-score dsp" id="sl-score">0</span><span class="sl-time" id="sl-time">60s</span><span class="sl-lives" id="sl-lives"></span></div>
+        <div class="slash-over" id="slash-over">${slashIntro()}</div>
+      </div>
+    </section>`;
+}
+
+function slashIntro() {
+  const g = state.game;
+  const coins = slashCoinsToday(g, today());
+  const best = (g.slash && g.slash.best) || 0;
+  return `<div class="slash-card">
+    <div class="sys-head">${icons.blade} Mini-game</div>
+    <h2 class="dsp slash-title">Plate Slash</h2>
+    <p class="small">Swipe through healthy food. Don't slice junk: it costs a life. The golden protein tub is a big bonus.</p>
+    <div class="slash-legend">
+      <div><span class="tiny good-text">Slice</span><div class="food-row">${GOOD_FOODS.map((id) => foodIcon(id, 32)).join('')}</div></div>
+      <div><span class="tiny bad-text">Skip</span><div class="food-row">${JUNK_FOODS.map((id) => foodIcon(id, 32)).join('')}</div></div>
+    </div>
+    <p class="tiny muted">60 seconds, 3 lives. 1 coin per ${SLASH.coinPer} points, up to ${SLASH.dailyCoins} coins a day for the Level Up Zone (${Math.max(0, SLASH.dailyCoins - coins)} left today). No XP: training is what levels you up.</p>
+    ${best ? `<p class="tiny">Best score: <b>${fmt(best)}</b></p>` : ''}
+    <button class="btn btn-gold btn-block" data-action="slash-play">Play</button>
+  </div>`;
+}
+
+function startSlash() {
+  const stage = document.getElementById('slash-stage');
+  const canvas = document.getElementById('slash-canvas');
+  if (!stage || !canvas) return;
+  stopSlash();
+  const rect = stage.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const game = new SlashGame({ width: rect.width, height: rect.height, seed: window.__SLASH_SEED__ || (Date.now() % 100000), onHud: slashHud, onEnd: slashEnd });
+  slash = { game, ctx, raf: 0, last: performance.now(), lives: -1 };
+  document.getElementById('slash-over').hidden = true;
+  document.getElementById('slash-hud').hidden = false;
+  const pos = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  canvas.onpointerdown = (e) => { try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } game.pointerDown(...pos(e)); e.preventDefault(); };
+  canvas.onpointermove = (e) => game.pointerMove(...pos(e));
+  canvas.onpointerup = () => game.pointerUp();
+  canvas.onpointercancel = () => game.pointerUp();
+  game.start();
+  const frame = (t) => {
+    if (!slash || slash.game !== game) return;
+    game.step(t - slash.last);
+    slash.last = t;
+    game.render(ctx);
+    if (game.running) slash.raf = requestAnimationFrame(frame);
+  };
+  slash.raf = requestAnimationFrame(frame);
+}
+
+function stopSlash() {
+  if (!slash) return;
+  cancelAnimationFrame(slash.raf);
+  slash = null;
+}
+
+function slashHud(h) {
+  setText('sl-score', fmt(h.score));
+  setText('sl-time', `${h.timeLeft}s`);
+  if (slash && slash.lives !== h.lives) {
+    slash.lives = h.lives;
+    const el = document.getElementById('sl-lives');
+    if (el) el.innerHTML = Array.from({ length: SLASH.lives }, (_, i) => `<i class="${i < h.lives ? 'on' : ''}">${icons.heart}</i>`).join('');
+  }
+}
+
+function slashEnd(res) {
+  const pay = paySlash(state.game, today(), res.score);
+  persist();
+  const over = document.getElementById('slash-over');
+  const hud = document.getElementById('slash-hud');
+  if (hud) hud.hidden = true;
+  setText('slash-coins', '');
+  const chip = document.getElementById('slash-coins');
+  if (chip) chip.innerHTML = `${icons.coin}${slashCoinsToday(state.game, today())}/${SLASH.dailyCoins}`;
+  if (!over) return;
+  over.hidden = false;
+  over.innerHTML = `<div class="slash-card">
+    <div class="sys-head">${icons.blade} ${res.score > 0 && pay.isBest ? 'New best!' : 'Round over'}</div>
+    <div class="dsp slash-score">${fmt(res.score)}</div>
+    <div class="slash-stats"><span><b>${res.sliced}</b> sliced</span><span><b>${res.junk}</b> junk</span><span><b>${res.golden}</b> golden</span><span><b>${res.maxCombo}</b> best combo</span></div>
+    <p class="small">${pay.coins > 0 ? `${icons.coin} <b class="gold-text">+${pay.coins} coins</b> for the Level Up Zone.` : pay.leftToday <= 0 ? 'Daily coin limit reached. Play for fun, or go train!' : `Score ${SLASH.coinPer} points for a coin.`}${pay.capped && pay.coins > 0 ? ' Daily limit reached.' : ''}</p>
+    <button class="btn btn-gold btn-block" data-action="slash-play">Play again</button>
+    <button class="btn btn-ghost btn-block" data-action="go" data-arg="food">Back to Nutrition</button>
+  </div>`;
+}
+
+// ==================== Warm-up and recovery ====================
+let routineRun = null;
+
+function routineDoneToday(kind) {
+  const key = today();
+  return state.activities.some((a) => a.kind === kind && a.day === key && a.xp > 0);
+}
+
+function routineRow(d, q) {
+  const w = routineDoneToday('warmup');
+  const rc = routineDoneToday('recovery');
+  const qDone = q.tasks.filter((t) => t.done >= t.target).length;
+  return `<section class="routine-row" aria-label="Daily routine">
+    <button class="rr-item ${w ? 'done' : 'hot'}" data-action="go" data-arg="routine/warmup">${icons.stretch}<span><b>Warm-up</b><span class="tiny ${w ? 'good-text' : 'gold-text'}">${w ? 'Done' : `+${R.ROUTINE_RULE.warmup.xp} XP`}</span></span></button>
+    <span class="rr-arrow">›</span>
+    <div class="rr-item ${d.questDone ? 'done' : ''}">${icons.quest}<span><b>Quest</b><span class="tiny ${d.questDone ? 'good-text' : 'muted'}">${d.questDone ? 'Cleared' : `${qDone}/${q.tasks.length}`}</span></span></div>
+    <span class="rr-arrow">›</span>
+    <button class="rr-item ${rc ? 'done' : ''}" data-action="go" data-arg="routine/recovery">${icons.leaf}<span><b>Recovery</b><span class="tiny ${rc ? 'good-text' : 'gold-text'}">${rc ? 'Done' : `+${R.ROUTINE_RULE.recovery.xp} XP`}</span></span></button>
+  </section>`;
+}
+
+function warmPrompt(back) {
+  if (routineDoneToday('warmup') || ui.warmSkip === today()) return '';
+  return `<section class="card warm-card"><div class="feature"><span class="feature-ic">${icons.stretch}</span><span class="grow"><h3>Warm up first?</h3><span class="tiny muted">About 3 minutes, +${R.ROUTINE_RULE.warmup.xp} XP, and your body thanks you.</span></span></div>
+    <div class="row"><button class="btn btn-gold btn-small" data-action="warm-first" data-arg="${back}">Warm up</button><button class="btn btn-ghost btn-small" data-action="warm-skip">Skip today</button></div></section>`;
+}
+
+function routineTarget(st) {
+  return st.kind === 'alternate' ? st.poses : st.pose;
+}
+
+function renderRoutine(kind) {
+  renderRoutineView(kind);
+  refreshChrome(); // the tab bar hides while the camera is on
+}
+
+function renderRoutineView(kind) {
+  const rt = ROUTINES[kind];
+  if (!rt) { go('home'); return; }
+  if (!routineRun || routineRun.kind !== kind) {
+    stopRoutineCamera();
+    routineRun = { kind, phase: 'setup', facing: (routineRun && routineRun.facing) || 'user' };
+  }
+  const w = routineRun;
+  if (w.phase === 'setup') {
+    const done = routineDoneToday(kind);
+    screen.innerHTML = `
+      <section class="workout-setup">
+        <header class="topbar"><button class="icon-btn" data-action="routine-exit" aria-label="Back">${icons.back}</button><h1>${rt.name}</h1><span></span></header>
+        <section class="card routine-intro"><div class="row-between"><span class="chip ${done ? 'chip-good' : 'chip-gold'}">${done ? `${icons.check}Done today` : `+${rt.xp} XP once a day`}</span><span class="tiny muted">${rt.steps.length} steps</span></div><p class="small">${esc(rt.intro)}</p></section>
+        <ol class="move-list">${rt.steps.map((st) => `<li><span class="move-fig">${figureSvg(routineTarget(st), 54)}</span><span class="grow"><b>${esc(st.name)}</b><span class="tiny muted">${st.kind === 'alternate' ? `${st.reps} times` : `Hold ${st.seconds} s`} · ${esc(st.tip)}</span></span></li>`).join('')}</ol>
+        <ol class="steps-list">
+          <li>Lean your phone upright at about waist height, 2 to 3 metres away.</li>
+          <li>Face the camera. Your whole body, head to feet, should be in view.</li>
+          <li>Match the dotted outline. When you line up it turns green and the move is captured.</li>
+        </ol>
+        <div class="card tip small">${icons.shield}<p>Video stays on your phone. Move gently and stop if anything hurts.</p></div>
+        <button class="btn btn-primary btn-block" data-action="routine-camera">Start camera</button>
+      </section>`;
+    return;
+  }
+  if (w.phase === 'result') { renderRoutineResult(); return; }
+  if (w.phase === 'error') {
+    screen.innerHTML = `
+      <section class="workout-setup">
+        <header class="topbar"><button class="icon-btn" data-action="routine-exit" aria-label="Back">${icons.back}</button><h1>${rt.name}</h1><span></span></header>
+        <div class="card notice bad"><p>${esc(w.error)}</p></div>
+        <button class="btn btn-primary btn-block" data-action="routine-camera">Try again</button>
+        <button class="btn btn-ghost btn-block" data-action="routine-exit">Back</button>
+      </section>`;
+    return;
+  }
+  const st = (w.runner && w.runner.step) || rt.steps[0];
+  const idx = w.runner ? w.runner.stepIdx : 0;
+  screen.innerHTML = `
+    <section class="workout-live routine-live">
+      <div class="wk-stage">
+        <video id="wk-video" class="${w.facing === 'user' ? 'mirror' : ''}" playsinline muted autoplay></video>
+        <canvas id="wk-canvas" class="${w.facing === 'user' ? 'mirror' : ''}"></canvas>
+        <div class="wk-top">
+          <button class="icon-btn glass" data-action="routine-finish" aria-label="Finish">${icons.close}</button>
+          <div class="wk-title glass" id="rt-title">${rt.name} · ${idx + 1}/${rt.steps.length}</div>
+          <button class="icon-btn glass" data-action="routine-flip" aria-label="Switch camera">${icons.flip}</button>
+        </div>
+        <div class="rt-pop" id="rt-pop"></div>
+        <div class="rt-panel glass">
+          <div class="rt-move"><span class="move-fig" id="rt-fig">${figureSvg(routineTarget(st), 52)}</span><span class="grow"><b id="rt-name">${esc(st.name)}</b><span class="tiny muted" id="rt-tip">${esc(st.tip)}</span></span><span class="rt-count dsp" id="rt-count">0</span></div>
+          <div class="bar gold thin"><div class="bar-fill" id="rt-bar" style="width:0%"></div></div>
+          <div class="row-between"><span class="wk-status" id="rt-status">${w.phase === 'loading' ? 'Starting camera' : 'Looking for you'}</span><button class="btn btn-ghost btn-small" data-action="routine-skip">Skip move</button></div>
+        </div>
+      </div>
+    </section>`;
+}
+
+async function startRoutineCamera() {
+  const w = routineRun;
+  if (!w) return;
+  stopRoutineCamera();
+  w.phase = 'loading';
+  w.runner = new RoutineRunner(ROUTINES[w.kind]);
+  w.place = null;
+  w.lastDetect = 0;
+  renderRoutine(w.kind);
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error('no camera api'), { name: 'NotFoundError' });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: w.facing, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    if (routineRun !== w) { stream.getTracks().forEach((t) => t.stop()); return; }
+    w.stream = stream;
+    const video = document.getElementById('wk-video');
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    w.engine = await getPoseEngine();
+    if (routineRun !== w || !w.stream) return;
+    w.phase = 'live';
+    setText('rt-status', 'Looking for you');
+    routineLoop();
+  } catch (e) {
+    console.warn(e);
+    stopRoutineCamera();
+    if (routineRun !== w) return;
+    w.phase = 'error';
+    w.error = cameraErrorText(e);
+    renderRoutine(w.kind);
+  }
+}
+
+function stopRoutineCamera() {
+  if (!routineRun) return;
+  if (routineRun.raf) cancelAnimationFrame(routineRun.raf);
+  routineRun.raf = 0;
+  if (routineRun.stream) routineRun.stream.getTracks().forEach((t) => t.stop());
+  routineRun.stream = null;
+}
+
+function routineLoop() {
+  const w = routineRun;
+  if (!w || w.phase !== 'live') return;
+  w.raf = requestAnimationFrame(routineLoop);
+  const video = document.getElementById('wk-video');
+  if (!video || video.readyState < 2) return;
+  const now = performance.now();
+  if (now - w.lastDetect < 55) return;
+  w.lastDetect = now;
+  let lm = null;
+  try { lm = w.engine.detect(video, now); } catch (e) { console.warn(e); }
+  const vw = video.videoWidth || 640;
+  const vh = video.videoHeight || 480;
+  const res = w.runner.update(lm, now, vw / vh);
+  drawRoutine(lm, video, res);
+  if (res.event === 'capture') { beep(880, 60); vibrate(30); routinePop('Captured!'); }
+  else if (res.event === 'step') { beep(660, 140); vibrate(60); routinePop(`Next: ${w.runner.step.name}`, 'big'); updateRoutineMove(); }
+  else if (res.event === 'done') { beep(990, 220); vibrate(120); finishRoutine(); return; }
+  updateRoutineHud(res);
+}
+
+function drawRoutine(lm, video, res) {
+  drawPose(lm, video, res.match);
+  const canvas = document.getElementById('wk-canvas');
+  if (!canvas || !res.tpl) return;
+  const ctx = canvas.getContext('2d');
+  const cw = canvas.clientWidth;
+  const ch = canvas.clientHeight;
+  const vw = video.videoWidth || 640;
+  const vh = video.videoHeight || 480;
+  const scale = Math.min(cw / vw, ch / vh);
+  routineRun.place = placeOutline(lm, routineRun.place, vw, vh);
+  const st = routineRun.runner.step;
+  const prog = routineRun.runner.progress();
+  ctx.save();
+  ctx.translate((cw - vw * scale) / 2, (ch - vh * scale) / 2);
+  ctx.scale(scale, scale);
+  drawOutline(ctx, res.tpl, routineRun.place, { matched: res.match, progress: st && st.kind === 'hold' && prog.need ? prog.have / prog.need : 0 });
+  ctx.restore();
+}
+
+function updateRoutineHud(res) {
+  const r = routineRun && routineRun.runner;
+  if (!r || !r.step) return;
+  const p = r.progress();
+  setText('rt-count', p.label);
+  const fill = document.getElementById('rt-bar');
+  if (fill) fill.style.width = pct(p.need ? p.have / p.need : 0);
+  setText('rt-status', !res.seen ? 'Step back: head to feet in view' : res.match ? (r.step.kind === 'hold' ? 'Hold it…' : 'Lined up!') : 'Match the dotted outline');
+  const status = document.getElementById('rt-status');
+  if (status) status.classList.toggle('ok', !!res.match);
+}
+
+function updateRoutineMove() {
+  const r = routineRun && routineRun.runner;
+  if (!r || !r.step) return;
+  const rt = ROUTINES[routineRun.kind];
+  setText('rt-title', `${rt.name} · ${r.stepIdx + 1}/${rt.steps.length}`);
+  setText('rt-name', r.step.name);
+  setText('rt-tip', r.step.tip);
+  const fig = document.getElementById('rt-fig');
+  if (fig) fig.innerHTML = figureSvg(routineTarget(r.step), 52);
+}
+
+function routinePop(text, cls = '') {
+  const el = document.getElementById('rt-pop');
+  if (!el) return;
+  el.textContent = text;
+  el.className = `rt-pop show ${cls}`;
+  clearTimeout(routineRun && routineRun.popT);
+  if (routineRun) routineRun.popT = setTimeout(() => { el.className = 'rt-pop'; }, 900);
+}
+
+function recordRoutine(kind, s) {
+  const before = level();
+  const key = today();
+  const d = getDay(state, key);
+  const check = R.validateRoutine(kind, s.moves, s.total, s.durationMs);
+  let xp = 0;
+  let reason = check.reason;
+  if (check.ok) {
+    const raw = R.ROUTINE_RULE[kind].xp;
+    const already = (d.byKind[kind] || 0) >= R.capFor(kind);
+    xp = applyXp(d, kind, raw);
+    if (xp === 0) reason = already ? 'done_today' : 'capped';
+    else if (xp < raw) reason = 'capped';
+  }
+  const act = { id: uuid(), day: key, at: Date.now(), kind, amount: s.moves, durationMs: Math.round(s.durationMs), confidence: 1, xp, reason, synced: false };
+  state.activities.push(act);
+  persist();
+  syncSoon();
+  return { act, levelBefore: before, levelAfter: level() };
+}
+
+function finishRoutine() {
+  const w = routineRun;
+  if (!w) return;
+  if (w.phase !== 'live') { exitRoutine(); return; }
+  stopRoutineCamera();
+  const s = w.runner.summary(performance.now());
+  if (s.moves === 0) { exitRoutine(); return; }
+  const res = recordRoutine(w.kind, s);
+  w.phase = 'result';
+  w.result = { ...res, s };
+  renderRoutine(w.kind);
+  if (res.levelAfter > res.levelBefore) showLevelUp(res.levelBefore, res.levelAfter);
+  settleGame({ quiet: res.levelAfter > res.levelBefore });
+}
+
+function exitRoutine() {
+  stopRoutineCamera();
+  routineRun = null;
+  const back = ui.afterRoutine;
+  ui.afterRoutine = null;
+  go(back || 'home');
+}
+
+function renderRoutineResult() {
+  const w = routineRun;
+  const r = w.result;
+  const rt = ROUTINES[w.kind];
+  const back = ui.afterRoutine;
+  screen.innerHTML = `
+    <section class="workout-setup routine-result">
+      <header class="topbar"><button class="icon-btn" data-action="routine-exit" aria-label="Back">${icons.back}</button><h1>${rt.name}</h1><span></span></header>
+      <section class="card result-hero ${r.act.xp > 0 ? 'gold' : ''}">
+        <div class="rr-big dsp">${r.act.xp > 0 ? `+${r.act.xp} XP` : 'Done'}</div>
+        <p class="small">${r.s.moves} of ${r.s.total} moves · ${formatDuration(r.s.durationMs)}</p>
+        ${r.act.reason ? `<p class="small muted">${esc(R.REASON_TEXT[r.act.reason] || '')}</p>` : ''}
+      </section>
+      <p class="small center">${w.kind === 'warmup' ? 'Warmed up. Time to train!' : 'Nice cool-down. Drink some water.'}</p>
+      ${back ? `<button class="btn btn-primary btn-block" data-action="routine-exit">${back.startsWith('dungeon') ? 'Back to the dungeon' : 'Back to training'}</button>` : ''}
+      ${w.kind === 'warmup' && !back ? '<button class="btn btn-primary btn-block" data-action="go" data-arg="train">Start training</button>' : ''}
+      <button class="btn btn-secondary btn-block" data-action="go" data-arg="home">Hub</button>
+    </section>`;
 }
 
 // ---------- game screens ----------
@@ -2612,7 +3289,7 @@ async function resetProgress() {
   webRun.clear();
   stopCamera();
   workout = null;
-  const keep = { profile: { ...state.profile }, server: state.server, settings: state.settings, steps: state.steps };
+  const keep = { profile: { ...state.profile }, server: state.server, settings: state.settings, steps: state.steps, nutrition: state.nutrition };
   const fresh = defaultState();
   for (const k of Object.keys(state)) delete state[k];
   Object.assign(state, fresh, keep);
@@ -2829,6 +3506,56 @@ document.addEventListener('click', async (ev) => {
       openModal(`<div class="confirm"><h2>Are you sure?</h2><p class="muted small">You will start again at level 1 with nothing. This cannot be undone.</p><button class="btn btn-danger btn-block" data-action="reset-confirm">Yes, reset everything</button><button class="btn btn-ghost btn-block" data-action="modal-close">Keep my progress</button></div>`);
       break;
     case 'reset-confirm': resetProgress(); break;
+    // home screen and nutrition zone
+    case 'portal-enter': portalEnter(arg); break;
+    case 'portal-rot': setPortalRot((ui.portalRot || 0) + (Number(arg) > 0 ? -180 : 180)); break;
+    case 'plate-sel': ui.plateSel = ui.plateSel === arg ? null : arg; renderFood(); break;
+    case 'nut-weight': saveWeight(); break;
+    case 'nut-activity': nut().activity = arg; persist(); renderFood(); break;
+    case 'food-add': case 'food-sub': {
+      const log = nut().log;
+      log[today()] = N.addToLog(log[today()], arg, action === 'food-add' ? 1 : -1);
+      persist();
+      renderFood();
+      break;
+    }
+    case 'food-add-recipe': {
+      const [rid, g] = String(arg).split(':');
+      const log = nut().log;
+      log[today()] = N.addToLog(log[today()], `recipe:${rid}`, 1, Number(g) || 0);
+      persist();
+      toast(`Added ${fmtG(Number(g) || 0)} g protein to today`, 'good');
+      break;
+    }
+    case 'go-recipes': nut().taste = arg || null; persist(); go('recipes'); break;
+    case 'pantry-toggle': ui.pantryOpen = !(ui.pantryOpen ?? nut().have.length === 0); renderRecipes(); break;
+    case 'pantry': {
+      const h = nut().have;
+      const i = h.indexOf(arg);
+      if (i >= 0) h.splice(i, 1); else h.push(arg);
+      ui.pantryOpen = true;
+      persist();
+      renderRecipes();
+      break;
+    }
+    case 'nut-taste': nut().taste = arg || null; persist(); renderRecipes(); break;
+    case 'recipe-product': {
+      const [rid, pid] = String(arg).split(':');
+      ui.recipeProduct = { ...(ui.recipeProduct || {}), [rid]: pid };
+      renderRecipe(rid);
+      break;
+    }
+    case 'my-protein': nut().myProtein = nut().myProtein === arg ? null : arg; persist(); renderProteins(); break;
+    case 'open-1mg': { const p = N.productById(arg); if (p) native.openUrl(p.url); break; }
+    case 'slash-play': startSlash(); break;
+    // warm-up and recovery
+    case 'routine-camera': startRoutineCamera(); break;
+    case 'routine-exit': exitRoutine(); break;
+    case 'routine-finish': finishRoutine(); break;
+    case 'routine-skip': if (routineRun && routineRun.runner) { const ev2 = routineRun.runner.skip(); if (ev2 === 'done') finishRoutine(); else { updateRoutineMove(); routinePop(`Next: ${routineRun.runner.step.name}`, 'big'); } } break;
+    case 'routine-flip': if (routineRun) { routineRun.facing = routineRun.facing === 'user' ? 'environment' : 'user'; startRoutineCamera(); } break;
+    case 'warm-first': ui.afterRoutine = arg; go('routine/warmup'); break;
+    case 'warm-skip': ui.warmSkip = today(); render(); break;
     case 'version-tap':
       ui.versionTaps = (ui.versionTaps || 0) + 1;
       if (ui.versionTaps >= 7) { ui.versionTaps = 0; go('maxout'); }
@@ -2840,6 +3567,20 @@ document.addEventListener('click', async (ev) => {
     case 'restart-app': native.restartApp(); break;
     default: break;
   }
+});
+
+function saveWeight() {
+  const el = document.getElementById('nut-weight');
+  if (!el) return;
+  const v = Math.round(Number(el.value) * 10) / 10;
+  if (!(v >= 25 && v <= 250)) { toast('Enter your weight in kg (25 to 250).', 'bad'); return; }
+  nut().weight = v;
+  persist();
+  renderFood();
+}
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && ev.target && ev.target.id === 'nut-weight') saveWeight();
 });
 
 document.addEventListener('change', (ev) => {
@@ -2861,6 +3602,7 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (workout && workout.phase === 'live') finishWorkout();
+    if (routineRun && routineRun.phase === 'live') finishRoutine();
   } else {
     pollSteps();
     syncSoon(800);
@@ -2885,8 +3627,17 @@ window.RepRankApp = {
       else exitWorkout();
       return true;
     }
-    if (name !== 'home') { go(HERO_SCREENS.includes(name) ? 'hero' : name === 'dungeon' ? 'dungeons' : 'home'); return true; }
-    return false;
+    if (name === 'routine' && routineRun) {
+      if (routineRun.phase === 'live') finishRoutine();
+      else exitRoutine();
+      return true;
+    }
+    if (name === 'portal') return false;
+    if (name === 'home' || name === 'food') { go('portal'); return true; }
+    if (name === 'recipe') { go('recipes'); return true; }
+    if (ZONE_FOOD.includes(name)) { go('food'); return true; }
+    go(HERO_SCREENS.includes(name) ? 'hero' : name === 'dungeon' ? 'dungeons' : 'home');
+    return true;
   },
   // Exposed for tests.
   _state: state,
@@ -2895,6 +3646,8 @@ window.RepRankApp = {
   _pollRun: () => pollRun(),
   _webRun: webRun,
   _G: G,
+  _slash: () => slash && slash.game,
+  _routine: () => routineRun,
 };
 
 
@@ -2975,6 +3728,11 @@ function startApkUpdate() {
 }
 
 // ---------- start ----------
+// Every time the app opens it starts on the home screen (two zones), unless a link points somewhere specific.
+const bootRoute = location.hash.replace(/^#\/?/, '').split('/')[0];
+if (state.profile && !window.__XP_NO_PORTAL__ && ['', 'home', 'food', 'portal'].includes(bootRoute)) {
+  history.replaceState(null, '', '#/portal');
+}
 if (state.profile && !state.settings.seen3) {
   // Players from 2.0 (RepRank) see what changed in XPedition once.
   if (state.game.welcomed) ui.showWhatsNew = true;

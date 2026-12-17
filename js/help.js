@@ -2,6 +2,9 @@
 // so the help always matches the game.
 import * as R from './rules.js';
 import * as G from './game.js';
+import * as N from './nutrition.js';
+import { ROUTINES } from './routine.js';
+import { SLASH } from './slash.js';
 
 const fmt = (n) => Number(n).toLocaleString('en-IN');
 const pc = (x) => `${Math.round(x * 100)}%`;
@@ -81,6 +84,23 @@ export function helpTopics() {
           'Mythic gear is not sold in the shop: it only drops from Legend chests. Some pieces come only from story chapters.',
         ])}` },
         { id: 'avatar', title: 'Your avatar', html: p('Everyone starts as the same faceless hero in the colour they picked. Each piece of gear you wear is drawn onto your hero: head pieces on the head, auras glowing behind, frames around the portrait and trails streaming out. Change gear any time on the Gear screen.') },
+      ],
+    },
+    {
+      id: 'routines', title: 'Warm-up and recovery', icon: 'stretch', intro: 'Follow the dotted outline before and after training.',
+      subs: [
+        { id: 'how', title: 'How it works', html: li([
+          'Stand 2 to 3 metres from the phone, facing it, with your whole body in view.',
+          'A dotted body outline shows each pose. Line your body up with it: the outline turns green and the move is captured.',
+          'Some moves switch between two poses (one rep is both). Stretches are held: the timer only runs while you match the outline.',
+          'Matching looks at the direction of your arms, legs and body, with lots of room for error, so your height and where you stand do not matter.',
+        ]) },
+        { id: 'xp', title: 'XP', html: li([
+          `Warm-up: +${R.ROUTINE_RULE.warmup.xp} XP, once a day. Recovery: +${R.ROUTINE_RULE.recovery.xp} XP, once a day. Both count inside the ${R.DAILY_XP_CAP} XP daily limit.`,
+          'Finish all the moves (you may skip one). A warm-up must take at least a minute and a recovery at least a minute and a half.',
+          'Before training or a dungeon, the app offers a quick warm-up. You can skip it for the day.',
+        ]) },
+        { id: 'moves', title: 'The moves', html: `${ROUTINES.warmup.steps.length ? `<p class="small"><b>Warm-up:</b> ${ROUTINES.warmup.steps.map((x) => x.name.toLowerCase()).join(', ')}.</p>` : ''}<p class="small"><b>Recovery:</b> ${[...new Set(ROUTINES.recovery.steps.map((x) => x.name.replace(/,.*$/, '').toLowerCase()))].join(', ')}.</p>${p('Move gently and stop if anything hurts.')}` },
       ],
     },
     {
@@ -169,6 +189,37 @@ export function helpTopics() {
           'Accounts with repeated impossible sets, or reported by several players, are hidden from leaderboards until reviewed.',
         ]) },
         { id: 'soon', title: 'Coming soon', html: p('Party, guild, guild war, arena and world boss are being designed.') },
+      ],
+    },
+    {
+      id: 'nutrition', title: 'Nutrition zone', icon: 'leaf', intro: 'Balanced plate, protein, and recipes with one Tata 1mg scoop. No XP.',
+      subs: [
+        { id: 'zones', title: 'Two zones', html: p('XPedition opens on a home screen with two panels: the Level Up Zone (training and the game) and Nutrition. Swipe to turn them and tap the front one to enter. The button at the top of each zone switches to the other.') },
+        { id: 'plate', title: 'Balanced plate', html: `${li(N.PLATE.map((x) => `<b>${x.name}</b> (${Math.round(x.share * 100)}%): ${x.role}.`))}${p(`${N.PLATE_EXTRAS} Based on ICMR-NIN's "My Plate for the Day".`)}` },
+        { id: 'protein', title: 'How much protein', html: li([
+          'Enter your weight and how active you are. The estimate uses ICMR-NIN\'s 0.83 g per kg body weight for healthy adults, and more for active people (about 1.1 g per kg) and people who train hard (about 1.5 g per kg).',
+          'Today\'s protein: tap what you ate. If you are about 10 g or more short, the app asks "Sweet or savoury?" and shows recipes.',
+          'Food first: dal, paneer, curd, eggs and sprouts. The scoop is for topping up.',
+          'Not medical advice. With kidney problems, during pregnancy, or under 18, ask a doctor before using protein powder.',
+        ]) },
+        { id: 'recipes', title: 'Recipes', html: li([
+          'Tick what is in your kitchen and pick sweet or savoury. Recipes you can make with what you have come first.',
+          'Every recipe uses exactly one scoop of a Tata 1mg protein. The card lists the protein from each ingredient, the total, and the amount per serving.',
+          'Choose your own Tata 1mg protein on the Proteins tab and recipes use it when it suits them.',
+          'Taking a photo of your fridge to find ingredients is coming soon.',
+        ]) },
+        { id: 'xp', title: 'Rewards', html: p('Nutrition earns no XP: XP comes only from exercise. The Plate Slash mini-game pays a few coins for the Level Up Zone.') },
+      ],
+    },
+    {
+      id: 'slash', title: 'Plate Slash', icon: 'blade', intro: 'A quick food-slicing game. A few coins, no XP.',
+      subs: [
+        { id: 'play', title: 'How to play', html: li([
+          'Swipe across the screen to slice the food that flies up. Healthy food scores points (eggs, paneer and dal score the most).',
+          'Slicing junk food (doughnuts, fries, soda, sweets) costs a life. You have 3 lives and 60 seconds.',
+          'The golden protein tub is a 50 point bonus. Slicing 3 or more in one swipe adds a combo bonus.',
+        ]) },
+        { id: 'coins', title: 'Coins', html: p(`1 coin for every ${SLASH.coinPer} points, up to ${SLASH.dailyCoins} coins a day. Coins go to the Level Up Zone for the shop. There is no XP from the game: training is still how you level up.`) },
       ],
     },
     {

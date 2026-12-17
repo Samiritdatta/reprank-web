@@ -45,6 +45,15 @@ export const icons = {
   info: wrap('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
   clock: wrap('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   fire: wrap('<path d="M12 21c-3.6 0-6-2.4-6-5.6 0-3.4 2.6-5 3.4-8.4 1.8 1.2 2.4 3 2.4 4.4 1-.8 1.6-2 1.8-3.4 2 1.8 4.4 4 4.4 7.4 0 3.2-2.4 5.6-6 5.6z"/>'),
+  plate: wrap('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="5"/><path d="M12 7v5h5"/>'),
+  pot: wrap('<path d="M4 10h16v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M2.5 10h19"/><path d="M9 6.5c0-1 1-1.5 1-2.5M13 6.5c0-1 1-1.5 1-2.5"/>'),
+  jar: wrap('<path d="M7 7h10v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2z"/><path d="M6.5 3.5h11V7h-11z"/><path d="M9.5 12h5M9.5 15.5h5"/>'),
+  blade: wrap('<path d="M4 20 15.5 8.5"/><path d="M14 4.5 19.5 10l-3 3-5.5-5.5z"/><path d="m6 15 3 3"/>'),
+  swap: wrap('<path d="M4 8h13l-3.5-3.5"/><path d="M20 16H7l3.5 3.5"/>'),
+  stretch: wrap('<circle cx="12" cy="4.2" r="2"/><path d="M5 6.5 12 9l7-2.5"/><path d="M12 9v5.5l-3.5 6M12 14.5l3.5 6"/>'),
+  leaf: wrap('<path d="M5 19C5 10 10 5 20 4c-.5 9-5.5 15-15 15z"/><path d="M5 19 13 11"/>'),
+  heart: wrap('<path d="M12 20s-7.5-4.6-7.5-10A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 7.5 3c0 5.4-7.5 10-7.5 10z"/>'),
+  camera: wrap('<path d="M4 8h3l1.5-2.5h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
 };
 
 export function logo(size = 28) {

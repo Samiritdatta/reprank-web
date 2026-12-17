@@ -13,9 +13,9 @@
     ]
   },
   "web": {
-    "version": 12,
+    "version": 14,
     "minVersionCode": 12,
-    "url": "https://samiritdatta.github.io/reprank-web/android/XPedition-web-12.zip",
-    "sha256": "d5d57457d9bcfa3c0b131b44e3263f420141f69aff23e1a596ba7c976da30341"
+    "url": "https://samiritdatta.github.io/reprank-web/android/XPedition-web-14.zip",
+    "sha256": "999dbe585fc886a15ff740920ad61a291ed398f3b6f3a1ae36dc131aec830e85"
   }
 }

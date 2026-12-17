@@ -5,6 +5,11 @@ export const DAILY_XP_CAP = 600;
 export const QUEST_BONUS_XP = 50;
 export const MIN_CONFIDENCE = 0.5;
 export const STEP_RULE = { stepsPerXp: 100, cap: 150 };
+// Daily warm-up and recovery (routine.js): a fixed reward once a day each, for finishing the moves.
+export const ROUTINE_RULE = {
+  warmup: { name: 'Warm-up', xp: 10, minMs: 60000 },
+  recovery: { name: 'Recovery', xp: 10, minMs: 90000 },
+};
 
 export const EXERCISES = {
   pushup: { id: 'pushup', name: 'Push-ups', single: 'push-up', unit: 'reps', xpLabel: '2 XP per rep', cap: 200, minMsPerUnit: 600, maxPerSet: 300 },
@@ -75,7 +80,20 @@ export function validateSet(kind, amount, durationMs, confidence) {
   return { ok: true, reason: null };
 }
 
+// Same checks the server runs for a warm-up or recovery: nearly every move done, and not rushed.
+export function validateRoutine(kind, moves, total, durationMs) {
+  const r = ROUTINE_RULE[kind];
+  if (!r) return { ok: false, reason: 'unknown' };
+  if (!(moves > 0)) return { ok: false, reason: 'empty' };
+  if (moves < total - 1) return { ok: false, reason: 'unfinished' };
+  if (!(durationMs >= r.minMs)) return { ok: false, reason: 'rushed' };
+  return { ok: true, reason: null };
+}
+
 export const REASON_TEXT = {
+  unfinished: 'Finish all the moves (you can skip one) to earn the XP.',
+  rushed: 'That was quicker than the moves can be done properly, so it earned no XP.',
+  done_today: 'Already done today: the XP is once a day.',
   too_fast: 'This set was faster than a real set can be, so it earned no XP.',
   too_many: 'This set was longer than the maximum for one set, so it earned no XP.',
   low_confidence: 'The camera could not see your body clearly enough, so this set earned no XP.',
@@ -93,13 +111,14 @@ export function capFor(kind) {
   if (kind === 'steps') return STEP_RULE.cap;
   if (kind === 'run') return RUN_RULE.cap;
   if (kind === 'quest') return QUEST_BONUS_XP;
+  if (ROUTINE_RULE[kind]) return ROUTINE_RULE[kind].xp;
   return EXERCISES[kind] ? EXERCISES[kind].cap : 0;
 }
 
 export function emptyDay() {
   return {
     xp: 0,
-    byKind: { pushup: 0, squat: 0, situp: 0, plank: 0, steps: 0, run: 0, quest: 0 },
+    byKind: { pushup: 0, squat: 0, situp: 0, plank: 0, steps: 0, run: 0, quest: 0, warmup: 0, recovery: 0 },
     reps: { pushup: 0, squat: 0, situp: 0, plank: 0 },
     steps: 0,
     runMeters: 0,

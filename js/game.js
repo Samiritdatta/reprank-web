@@ -51,6 +51,7 @@ export function defaultGame() {
     shieldCheckDay: '',
     levelRewarded: 1,
     hours: {}, // day -> [earliest hour, latest hour] of a counted set
+    slash: { day: '', coins: 0, best: 0, plays: 0 }, // Plate Slash mini-game (slash.js): coins today, best score
     welcomed: false,
   };
 }
@@ -66,6 +67,7 @@ export function normaliseGame(raw, level = 1) {
   g.weekly = { ...base.weekly, ...raw.weekly };
   g.freeKills = { ...base.freeKills, ...raw.freeKills };
   g.tower = { ...base.tower, ...raw.tower };
+  g.slash = { ...base.slash, ...(raw.slash && typeof raw.slash === 'object' ? raw.slash : {}) };
   for (const k of ['skills', 'items', 'clearLog', 'chapters', 'side', 'zones', 'pending', 'questRewardDays', 'shieldDays', 'weeklyDone', 'milestones']) {
     g[k] = Array.isArray(raw[k]) ? raw[k] : [];
   }
