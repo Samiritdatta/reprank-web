@@ -1,4 +1,4 @@
-// XPedition game layer: character stats, classes, skills, battles, dungeons, the tower, chests and gear, the shop,
+// Thrive 360 game layer: character stats, classes, skills, battles, dungeons, the tower, chests and gear, the shop,
 // quests, achievements, the world map and rank trials. Pure logic (no screen code); tested in tests/run_tests.mjs
 // and tests/progression_sim.mjs (a simulated year of play).
 //

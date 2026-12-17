@@ -38,7 +38,9 @@ function rng(seed) {
   };
 }
 
-// ---------- foods (drawn in code, original simple art) ----------
+import { FOOD_ART } from './foodart.js';
+
+// ---------- foods: detailed art from foodart.js; the simple drawings below are only a fallback until it loads ----------
 const circle = (ctx, x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); };
 export const FOODS = {
   egg: { kind: 'good', points: 15, color: '#f8f4ea', inner: '#ffc845', draw(ctx, r) {
@@ -82,14 +84,48 @@ export const FOODS = {
     ctx.fillStyle = '#c084fc'; for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(s * r * 0.45, 0); ctx.lineTo(s * r * 1.05, -r * 0.45); ctx.lineTo(s * r * 1.05, r * 0.45); ctx.closePath(); ctx.fill(); }
     ctx.fillStyle = '#a855f7'; circle(ctx, 0, 0, r * 0.55); ctx.fill();
     ctx.strokeStyle = '#f0abfc'; ctx.lineWidth = r * 0.12; ctx.beginPath(); ctx.arc(0, 0, r * 0.3, 0.2, 2.4); ctx.stroke(); } },
+  carrot: { kind: 'good', points: 10, color: '#f97316', inner: '#fdba74', draw(ctx, r) {
+    ctx.fillStyle = '#f97316'; ctx.beginPath(); ctx.moveTo(-r * 0.35, -r * 0.6); ctx.lineTo(r * 0.35, -r * 0.6); ctx.lineTo(0, r); ctx.closePath(); ctx.fill(); } },
+  orange: { kind: 'good', points: 10, color: '#fb8c1e', inner: '#fdab52', draw(ctx, r) { ctx.fillStyle = '#fb8c1e'; circle(ctx, 0, 0, r * 0.85); ctx.fill(); } },
+  milk: { kind: 'good', points: 15, color: '#ffffff', inner: '#f1f5fb', draw(ctx, r) { ctx.fillStyle = '#f1f5fb'; ctx.fillRect(-r * 0.45, -r * 0.8, r * 0.9, r * 1.6); } },
+  burger: { kind: 'junk', color: '#e0913d', inner: '#b45309', draw(ctx, r) { ctx.fillStyle = '#e0913d'; circle(ctx, 0, 0, r * 0.8); ctx.fill(); } },
+  pizza: { kind: 'junk', color: '#f59e0b', inner: '#facc15', draw(ctx, r) {
+    ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.moveTo(-r * 0.7, -r * 0.6); ctx.lineTo(r * 0.7, -r * 0.6); ctx.lineTo(0, r * 0.9); ctx.closePath(); ctx.fill(); } },
   golden: { kind: 'bonus', points: 50, color: '#ffc857', inner: '#fff1c2', draw(ctx, r) {
     ctx.fillStyle = '#e8a93a'; ctx.fillRect(-r * 0.7, -r * 0.55, r * 1.4, r * 1.45);
     ctx.fillStyle = '#ffd86b'; ctx.fillRect(-r * 0.78, -r * 0.85, r * 1.56, r * 0.36);
     ctx.fillStyle = '#7a4d10'; ctx.font = `700 ${Math.round(r * 0.34)}px Rajdhani, system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('PROTEIN', 0, r * 0.12); ctx.font = `700 ${Math.round(r * 0.28)}px Rajdhani, system-ui, sans-serif`; ctx.fillText('1mg', 0, r * 0.55); } },
 };
-const GOOD = ['egg', 'paneer', 'banana', 'apple', 'broccoli', 'almond', 'dal'];
-const JUNK = ['donut', 'fries', 'soda', 'candy'];
+const GOOD = ['egg', 'paneer', 'banana', 'apple', 'broccoli', 'almond', 'dal', 'carrot', 'orange', 'milk'];
+const JUNK = ['donut', 'fries', 'soda', 'candy', 'burger', 'pizza'];
+
+// Each food's art is drawn once into a 384 px canvas (body and cut face); every frame then only copies images.
+const SPRITE_PX = 384;
+const sprites = {};
+export const artUrl = (id, part = 'body') => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(FOOD_ART[id][part])}`;
+export function loadFoodArt() {
+  if (typeof Image === 'undefined' || typeof document === 'undefined') return;
+  for (const id of Object.keys(FOOD_ART)) {
+    if (sprites[id]) continue;
+    sprites[id] = {};
+    for (const part of ['body', 'cut']) {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = c.height = SPRITE_PX;
+        c.getContext('2d').drawImage(img, 0, 0, SPRITE_PX, SPRITE_PX);
+        sprites[id][part] = c;
+      };
+      img.src = artUrl(id, part);
+    }
+  }
+}
+export const foodArtReady = () => Object.keys(FOOD_ART).every((id) => sprites[id] && sprites[id].body && sprites[id].cut);
+function drawFood(ctx, id, r) {
+  const sp = sprites[id] && sprites[id].body;
+  if (sp) { const s = r * 2.35; ctx.drawImage(sp, -s / 2, -s / 2, s, s); } else FOODS[id].draw(ctx, r);
+}
 
 // Distance from point (px, py) to the segment (ax, ay)-(bx, by).
 export function segDist(px, py, ax, ay, bx, by) {
@@ -109,7 +145,7 @@ export class SlashGame {
   }
 
   reset() {
-    this.items = []; this.halves = []; this.sparks = []; this.texts = [];
+    this.items = []; this.halves = []; this.sparks = []; this.texts = []; this.splats = [];
     this.score = 0; this.lives = SLASH.lives; this.timeMs = 0;
     this.spawnIn = 600; this.golden = 0; this.sliced = 0; this.junkHit = 0; this.goldenHit = 0; this.maxCombo = 0;
     this.stroke = null; this.trail = []; this.flash = 0;
@@ -117,7 +153,7 @@ export class SlashGame {
   }
 
   resize(w, h) { this.W = w; this.H = h; }
-  get radius() { return Math.max(22, Math.min(this.W, this.H) * 0.075); }
+  get radius() { return Math.max(26, Math.min(this.W, this.H) * 0.09); }
   get timeLeftMs() { return Math.max(0, SLASH.roundMs - this.timeMs); }
 
   start() { this.reset(); this.running = true; this.hud(); }
@@ -157,6 +193,8 @@ export class SlashGame {
     this.halves = this.halves.filter((h) => h.life > 0 && h.y < this.H + 80);
     for (const s of this.sparks) { s.vy += g * 0.6 * dt; s.x += s.vx * dt; s.y += s.vy * dt; s.life -= dt; }
     this.sparks = this.sparks.filter((s) => s.life > 0);
+    for (const sp of this.splats) sp.life -= dt;
+    this.splats = this.splats.filter((sp) => sp.life > 0);
     for (const t of this.texts) { t.y -= 40 * dt; t.life -= dt; }
     this.texts = this.texts.filter((t) => t.life > 0);
     this.trail = this.trail.filter((p) => performance.now() - p.t < 140);
@@ -208,10 +246,15 @@ export class SlashGame {
       for (const s of [-1, 1]) {
         this.halves.push({ id: it.id, side: s, x: it.x, y: it.y, vx: it.vx + Math.cos(ang + s * Math.PI / 2) * 120, vy: it.vy * 0.3 + Math.sin(ang + s * Math.PI / 2) * 120 - 60, rot: it.rot, cut: ang, vr: s * 3, r: it.r, life: 1.2 });
       }
-      for (let i = 0; i < 10; i++) {
-        const a = this.rand() * Math.PI * 2; const v = 80 + this.rand() * 180;
-        this.sparks.push({ x: it.x, y: it.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, color: f.kind === 'junk' ? '#fb7185' : f.inner, life: 0.5 + this.rand() * 0.3 });
+      const juice = (FOOD_ART[it.id] && FOOD_ART[it.id].juice) || f.inner;
+      for (let i = 0; i < 14; i++) {
+        const a = this.rand() * Math.PI * 2; const v = 80 + this.rand() * 220;
+        this.sparks.push({ x: it.x, y: it.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, color: juice, size: 2 + this.rand() * 3.5, life: 0.5 + this.rand() * 0.35 });
       }
+      // a juice splat that fades on the board
+      const blobs = [];
+      for (let i = 0; i < 7; i++) { const a = this.rand() * Math.PI * 2; const d = this.rand() * it.r * 0.9; blobs.push([Math.cos(a) * d, Math.sin(a) * d, it.r * (0.25 + this.rand() * 0.45)]); }
+      this.splats.push({ x: it.x, y: it.y, color: f.kind === 'junk' ? '#fb7185' : juice, blobs, life: 1.6 });
       if (f.kind === 'junk') {
         this.lives--; this.junkHit++; this.flash = 1;
         this.texts.push({ x: it.x, y: it.y, text: 'Junk! -1 life', color: '#fb7185', life: 1.1 });
@@ -228,10 +271,18 @@ export class SlashGame {
   render(ctx) {
     const { W, H } = this;
     ctx.clearRect(0, 0, W, H);
+    for (const sp of this.splats) {
+      ctx.globalAlpha = 0.45 * Math.min(1, sp.life / 1.6); ctx.fillStyle = sp.color;
+      for (const [dx, dy, br] of sp.blobs) { circle(ctx, sp.x + dx, sp.y + dy, br); ctx.fill(); }
+    }
+    ctx.globalAlpha = 1;
     for (const it of this.items) {
-      ctx.save(); ctx.translate(it.x, it.y); ctx.rotate(it.rot);
+      ctx.save(); ctx.translate(it.x, it.y);
+      // a soft shadow under each food gives it depth
+      ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.beginPath(); ctx.ellipse(it.r * 0.12, it.r * 0.95, it.r * 0.7, it.r * 0.18, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.rotate(it.rot);
       if (it.id === 'golden') { ctx.shadowColor = '#ffc857'; ctx.shadowBlur = 24; }
-      FOODS[it.id].draw(ctx, it.r);
+      drawFood(ctx, it.id, it.r);
       ctx.restore();
     }
     for (const h of this.halves) {
@@ -239,11 +290,15 @@ export class SlashGame {
       ctx.save(); ctx.globalAlpha = Math.max(0, Math.min(1, h.life / 0.6));
       ctx.translate(h.x, h.y); ctx.rotate(h.cut);
       ctx.beginPath(); ctx.rect(-h.r * 1.5, h.side < 0 ? -h.r * 1.5 : 0, h.r * 3, h.r * 1.5); ctx.clip();
-      ctx.rotate(h.rot - h.cut); f.draw(ctx, h.r);
-      ctx.rotate(-(h.rot - h.cut)); ctx.fillStyle = f.inner; ctx.fillRect(-h.r * 0.8, -h.r * 0.06, h.r * 1.6, h.r * 0.12);
+      ctx.rotate(h.rot - h.cut); drawFood(ctx, h.id, h.r);
+      ctx.rotate(-(h.rot - h.cut));
+      // the cut face: the inside of the food, seen along the cut
+      const cut = sprites[h.id] && sprites[h.id].cut;
+      if (cut) { const s = h.r * 1.9; ctx.drawImage(cut, -s / 2, -s * 0.16, s, s * 0.32); }
+      else { ctx.fillStyle = f.inner; ctx.fillRect(-h.r * 0.8, -h.r * 0.06, h.r * 1.6, h.r * 0.12); }
       ctx.restore();
     }
-    for (const s of this.sparks) { ctx.globalAlpha = Math.max(0, s.life * 1.6); ctx.fillStyle = s.color; circle(ctx, s.x, s.y, 3); ctx.fill(); }
+    for (const s of this.sparks) { ctx.globalAlpha = Math.max(0, s.life * 1.6); ctx.fillStyle = s.color; circle(ctx, s.x, s.y, s.size || 3); ctx.fill(); }
     ctx.globalAlpha = 1;
     if (this.trail.length > 1) {
       ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -263,14 +318,8 @@ export class SlashGame {
 
 // Small picture of a food for the rules card.
 export function foodIcon(id, size = 40) {
-  if (typeof document === 'undefined') return '';
-  const c = document.createElement('canvas');
-  const dpr = 2;
-  c.width = size * dpr; c.height = size * dpr;
-  const ctx = c.getContext('2d');
-  ctx.scale(dpr, dpr); ctx.translate(size / 2, size / 2);
-  FOODS[id].draw(ctx, size * 0.36);
-  return `<img class="food-ico" src="${c.toDataURL()}" width="${size}" height="${size}" alt="">`;
+  if (!FOOD_ART[id]) return '';
+  return `<img class="food-ico" src="${artUrl(id)}" width="${size}" height="${size}" alt="">`;
 }
 export const GOOD_FOODS = GOOD;
 export const JUNK_FOODS = JUNK;

@@ -1,4 +1,4 @@
-// Help: every part of XPedition explained, in topics with sub-pages. Numbers come straight from rules.js and game.js,
+// Help: every part of Thrive 360 explained, in topics with sub-pages. Numbers come straight from rules.js and game.js,
 // so the help always matches the game.
 import * as R from './rules.js';
 import * as G from './game.js';
@@ -148,7 +148,7 @@ export function helpTopics() {
           'Coins also come from monsters in training, dungeon clears, achievements and duplicates.',
         ]) },
         { id: 'shop', title: 'The shop', html: li([
-          'Everything costs coins you earn by training. There is no real money in XPedition.',
+          'Everything costs coins you earn by training. There is no real money in Thrive 360.',
           `Prices: ${G.RARITY_ORDER.filter((r) => G.RARITY[r].price).map((r) => `${G.RARITY[r].name} ${fmt(G.RARITY[r].price)}`).join(', ')}. Three daily deals are 25% off.`,
           'Mythic gear is not sold: it only drops from Legend chests.',
         ]) },
@@ -194,7 +194,7 @@ export function helpTopics() {
     {
       id: 'nutrition', title: 'Nutrition zone', icon: 'leaf', intro: 'Balanced plate, protein, and recipes with one Tata 1mg scoop. No XP.',
       subs: [
-        { id: 'zones', title: 'Two zones', html: p('XPedition opens on a home screen with two panels: the Level Up Zone (training and the game) and Nutrition. Swipe to turn them and tap the front one to enter. The button at the top of each zone switches to the other.') },
+        { id: 'zones', title: 'Two zones', html: p('Thrive 360 opens on a home screen with two panels: the Level Up Zone (training and the game) and Nutrition. Swipe to turn them and tap the front one to enter. The button at the top of each zone switches to the other.') },
         { id: 'plate', title: 'Balanced plate', html: `${li(N.PLATE.map((x) => `<b>${x.name}</b> (${Math.round(x.share * 100)}%): ${x.role}.`))}${p(`${N.PLATE_EXTRAS} Based on ICMR-NIN's "My Plate for the Day".`)}` },
         { id: 'protein', title: 'How much protein', html: li([
           'Enter your weight and how active you are. The estimate uses ICMR-NIN\'s 0.83 g per kg body weight for healthy adults, and more for active people (about 1.1 g per kg) and people who train hard (about 1.5 g per kg).',

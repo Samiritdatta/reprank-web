@@ -98,5 +98,6 @@ export function maxOut(state, today, now = Date.now()) {
   state.game = g;
   state.maxed = now;
   state.settings.seen3 = true;
+  state.settings.seen32 = true;
   return state;
 }

@@ -1,4 +1,4 @@
-// XPedition app: screens, game state, camera workouts, steps and leaderboard sync.
+// Thrive 360 app: screens, game state, camera workouts, steps and leaderboard sync.
 // Version 2 adds the game layer (game.js): class, stats, skills, battles, dungeons, chests, gear, quests and the
 // world map. XP still comes only from real exercise; the game layer gives coins, looks and streak shields.
 import * as R from './rules.js';
@@ -9,7 +9,7 @@ import { helpTopics } from './help.js';
 import { checkPasscode, maxOut, MAX_LEVEL } from './maxout.js';
 import * as N from './nutrition.js';
 import { RoutineRunner, ROUTINES, figureSvg, placeOutline, drawOutline } from './routine.js';
-import { SlashGame, SLASH, paySlash, slashCoinsToday, foodIcon, GOOD_FOODS, JUNK_FOODS } from './slash.js';
+import { SlashGame, SLASH, paySlash, slashCoinsToday, foodIcon, GOOD_FOODS, JUNK_FOODS, loadFoodArt } from './slash.js';
 import { loadState, saveState, getDay, clearState, uuid, defaultState } from './store.js';
 import { api, serverConfig } from './api.js';
 import { native } from './native.js';
@@ -20,7 +20,7 @@ import { icons, logo } from './icons.js';
 import { analyzeTrack, validateRun, runXp, formatDuration, formatPace, formatKm } from './run.js';
 import { webRun } from './webrun.js';
 
-const APP_VERSION = '3.1.0';
+const APP_VERSION = '3.2.0';
 const COLORS = ['#7c5cff', '#22d3ee', '#34d399', '#f59e0b', '#f43f5e', '#e879f9'];
 const NAME_RE = /^[A-Za-z0-9 _.-]{2,20}$/;
 const MANUAL_TYPES = [
@@ -501,6 +501,8 @@ function render() {
   if (name !== 'home') stopHubTimer();
   if (name !== 'chest') ui.lastLoot = null;
   if (name !== 'slash') stopSlash();
+  // the Nutrition screens use the full width on laptops and tablets
+  screen.classList.toggle('wide', ['food', 'recipes', 'recipe', 'proteins'].includes(name));
   if (name !== 'routine') { if (routineRun) { stopRoutineCamera(); routineRun = null; } ui.afterRoutine = null; }
   const view = {
     home: renderHub, train: renderTrain, workout: renderWorkout, board: renderBoard, profile: renderHero, hero: renderHero,
@@ -523,8 +525,8 @@ function renderOnboarding() {
     screen.innerHTML = `
       <section class="onboard">
         <div class="onboard-logo">${logo(88)}</div>
-        <h1 class="big-title">XPedition</h1>
-        <p class="lead">Fitness RPG · train for real, level up for real.</p>
+        <h1 class="big-title">Thrive 360</h1>
+        <p class="lead">Train. Eat. Level Up</p>
         <ul class="feature-list">
           <li>${icons.train}<span>Your phone camera counts your reps. Video never leaves your phone.</span></li>
           <li>${icons.sword}<span>Every rep hits a monster. Clear dungeons, open chests and gear up your hero.</span></li>
@@ -555,7 +557,7 @@ function renderOnboarding() {
         <h1>Your privacy</h1>
         <ul class="feature-list">
           <li>${icons.train}<span>Camera video is processed on your phone and never uploaded or saved. Only rep counts are kept.</span></li>
-          <li>${icons.steps}<span>${canSteps ? 'XPedition reads your step count only, nothing else.' : 'Step counting works in the Android app on phones with a step sensor.'}</span></li>
+          <li>${icons.steps}<span>${canSteps ? 'Thrive 360 reads your step count only, nothing else.' : 'Step counting works in the Android app on phones with a step sensor.'}</span></li>
           <li>${icons.board}<span>The leaderboard shows your display name, colour, level and rank only.</span></li>
         </ul>
         ${canSteps ? '<button class="btn btn-secondary btn-block" data-action="onboard-steps">Allow step counting</button>' : ''}
@@ -594,6 +596,7 @@ function finishOnboarding() {
   }
   state.profile = { name: ui.draftName, color: ui.draftColor, createdAt: Date.now() };
   state.settings.seen3 = true;
+  state.settings.seen32 = true;
   G.setClass(state.game, ui.onboardClass);
   state.game.welcomed = true;
   state.game.levelRewarded = level();
@@ -619,10 +622,10 @@ function stepsCard(d) {
   if (native.stepPermission() !== 'granted') {
     return `<section class="card steps-card"><div class="row">${icons.steps}<div class="grow"><b>Count your steps</b><div class="small muted">Earn 1 XP per 100 steps, up to ${R.STEP_RULE.cap} XP a day.</div></div></div><button class="btn btn-secondary btn-block" data-action="steps-permission">Allow step counting</button></section>`;
   }
-  return `<section class="card steps-card"><div class="row-between"><div class="row">${icons.steps}<div><b>${fmt(d.steps)} steps today</b><div class="small muted">${d.byKind.steps} / ${R.STEP_RULE.cap} XP from steps</div></div></div></div>${bar(d.byKind.steps / R.STEP_RULE.cap, 'gold')}<div class="tiny muted">Steps are counted while XPedition is open. Open the app at least once a day.</div></section>`;
+  return `<section class="card steps-card"><div class="row-between"><div class="row">${icons.steps}<div><b>${fmt(d.steps)} steps today</b><div class="small muted">${d.byKind.steps} / ${R.STEP_RULE.cap} XP from steps</div></div></div></div>${bar(d.byKind.steps / R.STEP_RULE.cap, 'gold')}<div class="tiny muted">Steps are counted while Thrive 360 is open. Open the app at least once a day.</div></section>`;
 }
 
-// iPhone Safari: XPedition runs as a web app; suggest adding it to the Home Screen.
+// iPhone Safari: Thrive 360 runs as a web app; suggest adding it to the Home Screen.
 function iosInstallTip() {
   const ua = navigator.userAgent || '';
   const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -636,7 +639,7 @@ function iosInstallTip() {
   } else {
     how = 'In Safari, tap the Share button (on newer iPhones it is under the ... button), then Add to Home Screen.';
   }
-  return `<section class="card notice"><p><b>Add XPedition to your Home Screen.</b> ${how} It then opens full screen like an app.</p><button class="btn btn-ghost" data-action="dismiss-ios-tip">OK</button></section>`;
+  return `<section class="card notice"><p><b>Add Thrive 360 to your Home Screen.</b> ${how} It then opens full screen like an app.</p><button class="btn btn-ghost" data-action="dismiss-ios-tip">OK</button></section>`;
 }
 
 // ---------- hub ----------
@@ -703,7 +706,7 @@ function renderHub() {
   const tile = (route, icon, label, dot = 0, extra = '') => `<button class="menu-tile ${extra}" data-action="go" data-arg="${route}">${icon}<span>${label}</span>${dot ? `<i class="dot">${dot}</i>` : ''}</button>`;
   const needed = new Set(q.tasks.filter((t) => t.done < t.target).map((t) => t.id));
   screen.innerHTML = `
-    <header class="topbar"><button class="icon-btn" data-action="go" data-arg="portal" aria-label="Home screen">${icons.hex}</button><div class="brand">${logo(24)}<span>XPedition</span></div><div class="row topbar-right"><div id="sync-pill">${syncPill()}</div>${zoneSwitch('food')}</div></header>
+    <header class="topbar"><button class="icon-btn" data-action="go" data-arg="portal" aria-label="Home screen">${icons.hex}</button><div class="brand">${logo(24)}<span>Thrive 360</span></div><div class="row topbar-right"><div id="sync-pill">${syncPill()}</div>${zoneSwitch('food')}</div></header>
     ${note}${flagged}${iosInstallTip()}
     ${runOn ? `<section class="card notice run-banner"><div class="row-between"><div class="row">${icons.run}<b>Run in progress</b></div><button class="btn btn-primary btn-small" data-action="go" data-arg="run">Open</button></div></section>` : ''}
     <section class="hud hero">
@@ -761,7 +764,7 @@ function renderHub() {
       <div class="levelup">
         <div class="lu-burst"></div>
         <div class="sys-head">${icons.info} System update</div>
-        <div class="lu-label" style="font-size:30px">XPedition</div>
+        <div class="lu-label" style="font-size:30px">Thrive 360</div>
         <p class="small muted">Your training is now a game. Choose a class, raise your stats, clear dungeons, open chests and collect gear. Your XP, level and history are unchanged, and XP still comes only from real exercise.</p>
         <div class="lu-rewards"><div>${icons.coin}+100 coins</div><div>${icons.chest}Bronze chest</div></div>
         <button class="btn btn-primary btn-block" data-action="welcome-go">${g.classId ? 'Open the hub' : 'Choose your class'}</button>
@@ -772,7 +775,7 @@ function renderHub() {
       <div class="levelup">
         <div class="lu-burst"></div>
         <div class="sys-head">${icons.info} System update</div>
-        <div class="lu-label" style="font-size:28px">RepRank is now XPedition</div>
+        <div class="lu-label" style="font-size:28px">RepRank is now Thrive 360</div>
         <ul class="plain-list small" style="text-align:left">
           <li>Monsters now have real health: stats, skills and your class make you hit harder.</li>
           <li>Skills have roles: Push for damage, Legs to cut boss healing, Core for critical hits, Cardio for the map.</li>
@@ -781,6 +784,22 @@ function renderHub() {
           <li>A Help section at the end of your profile explains everything.</li>
         </ul>
         <p class="tiny muted">Your XP, level, history, coins and gear are kept. Story and map progress follow the new, longer journey.</p>
+        <button class="btn btn-primary btn-block" data-action="modal-close">Let's go</button>
+      </div>`, 'welcome');
+  } else if (ui.showRename && !ui.modal) {
+    ui.showRename = false;
+    openModal(`
+      <div class="levelup">
+        <div class="lu-burst"></div>
+        <div class="sys-head">${icons.info} System update</div>
+        <div class="onboard-logo" style="margin:4px auto 0">${logo(72)}</div>
+        <div class="lu-label" style="font-size:28px">XPedition is now Thrive 360</div>
+        <p class="small muted">Train. Eat. Level Up. Same game, same hero: your XP, level, coins, gear and history are all kept.</p>
+        <ul class="plain-list small" style="text-align:left">
+          <li>A new look for the home screen and a new app icon.</li>
+          <li>More Tata 1mg proteins, more ingredients and 30 one-scoop recipes, sorted into what you can make now and what you are missing.</li>
+          <li>Plate Slash has new, detailed food.</li>
+        </ul>
         <button class="btn btn-primary btn-block" data-action="modal-close">Let's go</button>
       </div>`, 'welcome');
   } else if (g.questPopupDay !== today() && !d.questDone && !ui.modal) {
@@ -1006,7 +1025,7 @@ function updateBattleHud(w, amount) {
 function cameraErrorText(e) {
   const name = e && e.name;
   if (name === 'NoKeys') return 'No dungeon keys left today. Keys refill at midnight.';
-  if (name === 'NotAllowedError' || name === 'SecurityError') return 'XPedition needs the camera to count your reps. Allow camera access and try again.';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Thrive 360 needs the camera to count your reps. Allow camera access and try again.';
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No camera was found on this device.';
   if (name === 'NotReadableError') return 'The camera is being used by another app. Close it and try again.';
   return 'The body tracker could not start. Check your internet connection the first time you use it, then try again.';
@@ -1223,7 +1242,7 @@ function renderWorkoutResult() {
       <section class="workout-result">
         <div class="result-icon">${exerciseIcon(w.kind)}</div>
         <h1>No ${ex.unit} counted</h1>
-        <p class="muted">${w.kind === 'plank' ? 'Make sure your shoulders and arms are in view and hold the plank.' : `Make sure ${w.kind === 'squat' ? 'your whole body is' : 'your shoulders are'} in view, and move up and down clearly.`} The lines on your body stay coloured while XPedition can follow you, and turn grey when it cannot.</p>
+        <p class="muted">${w.kind === 'plank' ? 'Make sure your shoulders and arms are in view and hold the plank.' : `Make sure ${w.kind === 'squat' ? 'your whole body is' : 'your shoulders are'} in view, and move up and down clearly.`} The lines on your body stay coloured while Thrive 360 can follow you, and turn grey when it cannot.</p>
         <button class="btn btn-primary btn-block" data-action="wk-camera">Try again</button>
         <button class="btn btn-ghost btn-block" data-action="wk-exit">Done</button>
       </section>`;
@@ -1442,7 +1461,7 @@ async function startRunFlow() {
   if (native.runPermission() !== 'granted') {
     const res = await native.requestRunPermission();
     if (res !== 'granted') {
-      openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">XPedition needs your location to measure runs and walks. Allow location for XPedition in Android settings.</p><button class="btn btn-primary btn-block" data-action="app-settings">Open app settings</button><button class="btn btn-ghost btn-block" data-action="modal-close">Not now</button></div>`);
+      openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">Thrive 360 needs your location to measure runs and walks. Allow location for Thrive 360 in Android settings.</p><button class="btn btn-primary btn-block" data-action="app-settings">Open app settings</button><button class="btn btn-ghost btn-block" data-action="modal-close">Not now</button></div>`);
       return;
     }
   }
@@ -1515,14 +1534,14 @@ function renderWebRun() {
   if (!webRun.supported()) {
     screen.innerHTML = `
       <header class="topbar">${back}<h1>Run or walk</h1><span></span></header>
-      <section class="card notice"><p>This browser cannot share your location. Open XPedition in Safari or Chrome to track runs and walks.</p></section>`;
+      <section class="card notice"><p>This browser cannot share your location. Open Thrive 360 in Safari or Chrome to track runs and walks.</p></section>`;
     return;
   }
   if (active) {
     const live = webRun.running();
     screen.innerHTML = `
       <header class="topbar">${back}<h1>Run or walk</h1><span id="run-gps" class="pill ${live ? '' : 'pill-warn'}">${live ? 'Waiting for GPS' : 'Paused'}</span></header>
-      ${live ? '' : `<section class="card notice"><p><b>Tracking is paused.</b> XPedition was closed while you were tracking. Tap Resume to carry on. The time it was closed does not count.</p><button class="btn btn-primary btn-block" data-action="webrun-resume">Resume</button></section>`}
+      ${live ? '' : `<section class="card notice"><p><b>Tracking is paused.</b> Thrive 360 was closed while you were tracking. Tap Resume to carry on. The time it was closed does not count.</p><button class="btn btn-primary btn-block" data-action="webrun-resume">Resume</button></section>`}
       <section class="card run-live">
         <div class="run-mode-row"><span id="run-mode" class="chip chip-gold">Starting</span></div>
         <div class="run-km" id="run-km">0.00</div>
@@ -1536,7 +1555,7 @@ function renderWebRun() {
       ${runDungeonCard(true)}
       <section class="card notice bad" id="run-warn" hidden><p id="run-warn-text"></p></section>
       <section class="card notice" id="run-missed" hidden><p id="run-missed-text"></p></section>
-      <section class="card tip">${icons.shield}<p id="run-keep">Keep XPedition open with the screen on. Tracking pauses if you lock your phone or switch apps.</p></section>
+      <section class="card tip">${icons.shield}<p id="run-keep">Keep Thrive 360 open with the screen on. Tracking pauses if you lock your phone or switch apps.</p></section>
       ${live ? `<button class="btn btn-secondary btn-block" data-action="pocket-on">Pocket mode (dark screen)</button>` : ''}
       <button class="btn btn-primary btn-block" data-action="run-finish">Finish</button>`;
     pollWebRun();
@@ -1551,9 +1570,9 @@ function renderWebRun() {
       <ul class="plain-list small" style="margin-top:10px">
         <li>Running (faster than ${R.RUN_RULE.runMinKmh} km/h on average) earns 10 XP per km. Walking earns 5 XP per km.</li>
         <li>Up to ${R.RUN_RULE.cap} XP a day from runs and walks. Today: ${d.byKind.run} XP.</li>
-        <li>Keep XPedition open with the screen on while you go. Pocket mode darkens the screen so you can carry the phone in a pocket or armband.</li>
+        <li>Keep Thrive 360 open with the screen on while you go. Pocket mode darkens the screen so you can carry the phone in a pocket or armband.</li>
         <li>If you lock your phone or switch to another app, tracking pauses and that part does not count.</li>
-        <li>XPedition asks for Location and Motion. Motion counts your steps, so cycling, car, bus or train earns nothing.</li>
+        <li>Thrive 360 asks for Location and Motion. Motion counts your steps, so cycling, car, bus or train earns nothing.</li>
         <li>Your route stays on your phone. Only distance, time and steps are sent to the leaderboard.</li>
       </ul>
     </section>
@@ -1580,7 +1599,7 @@ function pollWebRun() {
   if (el) { el.textContent = g.text; el.className = `pill ${g.cls === 'ok' ? 'pill-good' : g.cls === 'warn' ? 'pill-warn' : ''}`; }
 
   let warn = '';
-  if (d.gpsDenied) warn = 'Location is blocked, so distance cannot be measured. Allow location for this site, then reload XPedition.';
+  if (d.gpsDenied) warn = 'Location is blocked, so distance cannot be measured. Allow location for this site, then reload Thrive 360.';
   else if (live && d.motion !== 'granted') warn = 'Motion is off, so your steps cannot be checked and this will earn no XP.';
   else if (live && !d.motionLive && Date.now() - d.startedAt > 8000) warn = 'No motion readings from your phone, so steps cannot be checked yet.';
   const w = document.getElementById('run-warn');
@@ -1594,7 +1613,7 @@ function pollWebRun() {
   }
   if (live) {
     setText('run-keep', d.wake === 'on'
-      ? 'The screen stays on while you track. Keep XPedition open: tracking pauses if you lock your phone or switch apps.'
+      ? 'The screen stays on while you track. Keep Thrive 360 open: tracking pauses if you lock your phone or switch apps.'
       : 'Your phone may lock the screen by itself, which pauses tracking. In Settings, Display and Brightness, set Auto-Lock to Never while you run.');
   }
   setText('pk-km', km);
@@ -1608,13 +1627,13 @@ async function startWebRunFlow() {
   const motion = await webRun.requestMotion();
   const loc = await webRun.requestLocation();
   if (loc === 'denied') {
-    openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">XPedition needs your location to measure runs and walks. On iPhone: Settings, Privacy and Security, Location Services. Turn it on, and set Safari Websites (or Chrome) to While Using the App. Then reload XPedition and tap Allow.</p><button class="btn btn-primary btn-block" data-action="modal-close">OK</button></div>`);
+    openModal(`<div class="confirm"><h2>Location needed</h2><p class="muted small">Thrive 360 needs your location to measure runs and walks. On iPhone: Settings, Privacy and Security, Location Services. Turn it on, and set Safari Websites (or Chrome) to While Using the App. Then reload Thrive 360 and tap Allow.</p><button class="btn btn-primary btn-block" data-action="modal-close">OK</button></div>`);
     return;
   }
   if (loc === 'unavailable') { toast('Could not get your location. Check that Location Services is on.', 'bad'); return; }
   if (motion !== 'granted') {
     ui.webRunMotion = motion;
-    openModal(`<div class="confirm"><h2>Motion is off</h2><p class="muted small">XPedition uses Motion to count your steps. That is how it tells running from cycling or riding in a vehicle. Without it, this run is saved to your history but earns no XP.</p><p class="muted small">To allow it, reload XPedition and tap Allow when asked. If you are not asked, clear this website's data in your browser settings and try again.</p><button class="btn btn-primary btn-block" data-action="webrun-start-anyway">Start without XP</button><button class="btn btn-ghost btn-block" data-action="modal-close">Cancel</button></div>`);
+    openModal(`<div class="confirm"><h2>Motion is off</h2><p class="muted small">Thrive 360 uses Motion to count your steps. That is how it tells running from cycling or riding in a vehicle. Without it, this run is saved to your history but earns no XP.</p><p class="muted small">To allow it, reload Thrive 360 and tap Allow when asked. If you are not asked, clear this website's data in your browser settings and try again.</p><button class="btn btn-primary btn-block" data-action="webrun-start-anyway">Start without XP</button><button class="btn btn-ghost btn-block" data-action="modal-close">Cancel</button></div>`);
     return;
   }
   beginWebRun(motion);
@@ -1723,7 +1742,7 @@ function renderBoard() {
       <div class="lb-list">${boardRow({ rank: 1, name: state.profile.name, color: state.profile.color, level: level(), xp: state.totals.xp, is_me: true }, 'global', -1)}</div>`;
   } else if (!cfg.configured) {
     body = `
-      <section class="card notice"><p><b>The online leaderboard is not connected yet.</b> Your XP and level are saved on this phone. Once this app is connected to a XPedition server, you will see everyone here.</p></section>
+      <section class="card notice"><p><b>The online leaderboard is not connected yet.</b> Your XP and level are saved on this phone. Once this app is connected to a Thrive 360 server, you will see everyone here.</p></section>
       <div class="lb-list">${boardRow({ rank: 1, name: state.profile.name, color: state.profile.color, level: level(), xp: state.totals.xp, is_me: true }, 'global', -1)}</div>`;
   } else {
     const status = ui.boardStatus[board];
@@ -1944,7 +1963,7 @@ function renderHelp(arg) {
   if (!topic) {
     screen.innerHTML = `
       ${backBar('Help', 'hero')}
-      <p class="small muted">Everything about XPedition, explained. Pick a topic.</p>
+      <p class="small muted">Everything about Thrive 360, explained. Pick a topic.</p>
       <div class="help-grid">${topics.map((t) => `<button class="help-tile" data-action="go" data-arg="help/${t.id}">${icons[t.icon] || icons.info}<b>${esc(t.title)}</b><span>${esc(t.intro)}</span></button>`).join('')}</div>`;
     return;
   }
@@ -2057,13 +2076,15 @@ function renderPortal() {
   screen.innerHTML = `
     <section class="portal">
       <header class="portal-head">
-        <div class="brand">${logo(26)}<span>XPedition</span></div>
+        <div class="brand">${logo(34)}<span class="brand-stack"><span>Thrive 360</span><small>Train. Eat. Level Up</small></span></div>
         <div class="portal-me"><span class="portal-pic">${heroPic(34)}</span><span><b>${esc(state.profile.name)}</b><span class="tiny muted">Lv ${lp.level} · ${R.RANKS[rIdx].name}</span></span></div>
       </header>
       <div class="portal-title"><span class="sys-head">${icons.hex} System</span><h1 class="dsp">Choose your zone</h1></div>
       <div class="portal-stage" id="portal-stage">
         <div class="portal-sway">
+          <div class="portal-floor" aria-hidden="true"></div>
           <div class="portal-ring" id="portal-ring" style="transform: rotateY(${rot}deg)">
+            <div class="pp-slab slab-lvl"><span class="slab-face slab-back"></span><span class="slab-edge e-l"></span><span class="slab-edge e-r"></span><span class="slab-edge e-t"></span><span class="slab-edge e-b"></span>
             <button class="portal-panel zone-lvl ${front === 'levelup' ? 'is-front' : ''}" data-action="portal-enter" data-arg="levelup" aria-label="Enter the Level Up Zone">
               <span class="pp-glow"></span>
               <span class="pp-art pp-art-lvl"><span class="pp-hero">${heroPic(96)}</span><span class="pp-mon">${monsterSvg({ family: 'imp', color: '#fb7185', boss: false, size: 62 })}</span></span>
@@ -2073,6 +2094,8 @@ function renderPortal() {
               <span class="pp-stats"><span>Lv ${lp.level}</span><span>${currentStreak().streak} day streak</span><span>Quest ${qDone}/${q.tasks.length}</span></span>
               <span class="pp-enter">Enter</span>
             </button>
+            </div>
+            <div class="pp-slab slab-food"><span class="slab-face slab-back"></span><span class="slab-edge e-l"></span><span class="slab-edge e-r"></span><span class="slab-edge e-t"></span><span class="slab-edge e-b"></span>
             <button class="portal-panel zone-food ${front === 'food' ? 'is-front' : ''}" data-action="portal-enter" data-arg="food" aria-label="Enter the Nutrition zone">
               <span class="pp-glow"></span>
               <span class="pp-art">${plateSvg(118)}</span>
@@ -2082,6 +2105,7 @@ function renderPortal() {
               <span class="pp-stats"><span>${need ? `${fmtG(pToday)} / ${need.grams} g protein` : 'Set your protein goal'}</span><span>Plate Slash</span></span>
               <span class="pp-enter">Enter</span>
             </button>
+            </div>
           </div>
         </div>
       </div>
@@ -2142,8 +2166,8 @@ function portalEnter(zone) {
   if (ui.portalDragged && Date.now() - ui.portalDragged < 300) return;
   const front = portalFront(ui.portalRot || 0);
   if (zone !== front) { setPortalRot((ui.portalRot || 0) + 180); return; }
-  const panel = document.querySelector(`.portal-panel.${zone === 'levelup' ? 'zone-lvl' : 'zone-food'}`);
-  if (panel) panel.classList.add('entering');
+  const slab = document.querySelector(`.pp-slab.${zone === 'levelup' ? 'slab-lvl' : 'slab-food'}`);
+  if (slab) slab.classList.add('entering');
   setTimeout(() => go(zone === 'levelup' ? 'home' : 'food'), 260);
 }
 
@@ -2167,76 +2191,131 @@ function renderFood() {
   const seg = N.PLATE.find((p) => p.id === sel);
   const gap = need ? Math.max(0, Math.round(need.grams - have)) : null;
   const made = log.filter((e) => e.id.startsWith('recipe:'));
+  const mine = N.productById(n.myProtein);
+  const foodChip = (f) => {
+    const e = log.find((x) => x.id === f.id);
+    const c = e ? e.n : 0;
+    const g = f.id === 'scoop' ? N.scoopProtein(n.myProtein) : f.protein;
+    const name = f.id === 'scoop' && mine ? `Your ${mine.brand} protein` : f.name;
+    return `<div class="food-chip ${c ? 'on' : ''}"><button class="fc-add" data-action="food-add" data-arg="${f.id}"><b>${esc(name)}</b><span class="tiny muted">${esc(f.portion)} · ${fmtG(g)} g</span></button>${c ? `<span class="fc-n">×${c}</span><button class="fc-minus" data-action="food-sub" data-arg="${f.id}" aria-label="Remove one ${esc(name)}">−</button>` : ''}</div>`;
+  };
   screen.innerHTML = `
     ${zoneTop(icons.leaf, 'Nutrition')}
-    <section class="card nutri-plate">
-      <div class="row-between"><h2 style="margin:0">Balanced plate</h2><span class="chip">ICMR-NIN</span></div>
-      <p class="small muted">What does a balanced plate look like? Tap a part of the plate.</p>
-      <div class="plate-wrap">${plateSvg(176, sel, true)}
-        <ul class="plate-legend">${N.PLATE.map((p) => `<li><button class="${sel === p.id ? 'on' : ''}" data-action="plate-sel" data-arg="${p.id}"><i style="background:${p.color}"></i><span><b>${esc(p.name)}</b><span class="tiny muted">${esc(p.role)} · ${Math.round(p.share * 100)}%</span></span></button></li>`).join('')}</ul>
+    <div class="nutri-cols">
+      <div class="nutri-col">
+        <section class="card nutri-plate">
+          <div class="row-between"><h2 style="margin:0">Balanced plate</h2><span class="chip">ICMR-NIN</span></div>
+          <p class="small muted">What does a balanced plate look like? Tap a part of the plate.</p>
+          <div class="plate-wrap">${plateSvg(176, sel, true)}
+            <ul class="plate-legend">${N.PLATE.map((p) => `<li><button class="${sel === p.id ? 'on' : ''}" data-action="plate-sel" data-arg="${p.id}"><i style="background:${p.color}"></i><span><b>${esc(p.name)}</b><span class="tiny muted">${esc(p.role)} · ${Math.round(p.share * 100)}%</span></span></button></li>`).join('')}</ul>
+          </div>
+          ${seg ? `<div class="plate-text" style="border-color:${seg.color}"><b>${esc(seg.name)}</b><p class="small">${esc(seg.text)}</p></div>` : `<p class="small plate-extra">${esc(N.PLATE_EXTRAS)}</p>`}
+        </section>
+        <section class="card">
+          <h2>What is your weight?</h2>
+          <div class="weight-row">
+            <label class="field"><span>Weight (kg)</span><input id="nut-weight" type="number" inputmode="decimal" min="25" max="250" step="0.5" value="${n.weight || ''}" placeholder="e.g. 65"></label>
+            <button class="btn btn-secondary" data-action="nut-weight">Save</button>
+          </div>
+          <div class="choice-list">${N.ACTIVITY.map((a) => `<button class="choice ${n.activity === a.id ? 'on' : ''}" data-action="nut-activity" data-arg="${a.id}"><b>${esc(a.label)}</b><span class="tiny muted">${esc(a.detail)}</span></button>`).join('')}</div>
+          ${need ? `<div class="need-box"><span class="tiny muted">Daily protein (estimate)</span><b class="dsp" id="need-g">${need.grams} g</b><span class="tiny muted">Range ${need.low} to ${need.high} g · about ${need.activity.factor} g per kg body weight</span></div>`
+            : '<p class="small muted">Enter your weight to see how much protein you need a day.</p>'}
+        </section>
       </div>
-      ${seg ? `<div class="plate-text" style="border-color:${seg.color}"><b>${esc(seg.name)}</b><p class="small">${esc(seg.text)}</p></div>` : `<p class="small plate-extra">${esc(N.PLATE_EXTRAS)}</p>`}
-    </section>
-    <section class="card">
-      <h2>What is your weight?</h2>
-      <div class="weight-row">
-        <label class="field"><span>Weight (kg)</span><input id="nut-weight" type="number" inputmode="decimal" min="25" max="250" step="0.5" value="${n.weight || ''}" placeholder="e.g. 65"></label>
-        <button class="btn btn-secondary" data-action="nut-weight">Save</button>
+      <div class="nutri-col">
+        <section class="card">
+          <div class="row-between"><h2 style="margin:0">Today's protein</h2><span class="dsp protein-today" id="protein-today">${fmtG(have)} g${need ? ` / ${need.grams} g` : ''}</span></div>
+          ${need ? bar(Math.min(1, have / need.grams), have >= need.grams ? 'good' : 'cyan') : ''}
+          <p class="small muted">Tap what you ate today to add it. Values are approximate.</p>
+          <div class="food-chips">${N.QUICK_FOODS.map(foodChip).join('')}</div>
+          ${made.length ? `<div class="made-list"><span class="tiny muted">From recipes</span>${made.map((e) => { const r = N.recipeById(e.id.slice(7)); return `<div class="row-between"><span class="small">${esc(r ? r.name : 'Recipe')} ×${e.n} · ${fmtG(e.g * e.n)} g</span><button class="fc-minus" data-action="food-sub" data-arg="${e.id}" aria-label="Remove">−</button></div>`; }).join('')}</div>` : ''}
+          ${need ? (gap >= 10
+            ? `<div class="gap-box"><p class="small"><b>You are about ${gap} g short on protein.</b> Try a one-scoop recipe?</p><p class="dsp gap-q">Sweet or savoury?</p><div class="row"><button class="btn btn-gold" data-action="go-recipes" data-arg="sweet">Sweet</button><button class="btn btn-secondary" data-action="go-recipes" data-arg="savoury">Savoury</button></div></div>`
+            : `<p class="small good-text gap-ok">${have >= need.grams ? 'Nice! You have reached today\'s target.' : 'Nice! You are close to today\'s target.'}</p>`) : ''}
+        </section>
+        <section class="card tip small">${icons.info}<p><b>Food first, then the scoop.</b> Dal, paneer, curd, eggs and sprouts are the best sources of protein. Use a scoop when you are short. ${NUTRI_DISCLAIMER}</p></section>
+        <div class="menu-grid zone-grid">
+          <button class="menu-tile" data-action="go" data-arg="recipes">${icons.pot}<span>Recipes</span></button>
+          <button class="menu-tile" data-action="go" data-arg="proteins">${icons.jar}<span>Proteins</span></button>
+          <button class="menu-tile" data-action="go" data-arg="slash">${icons.blade}<span>Plate Slash</span></button>
+          <button class="menu-tile" data-action="go" data-arg="help/nutrition">${icons.info}<span>How it works</span></button>
+        </div>
       </div>
-      <div class="choice-list">${N.ACTIVITY.map((a) => `<button class="choice ${n.activity === a.id ? 'on' : ''}" data-action="nut-activity" data-arg="${a.id}"><b>${esc(a.label)}</b><span class="tiny muted">${esc(a.detail)}</span></button>`).join('')}</div>
-      ${need ? `<div class="need-box"><span class="tiny muted">Daily protein (estimate)</span><b class="dsp" id="need-g">${need.grams} g</b><span class="tiny muted">Range ${need.low} to ${need.high} g · about ${need.activity.factor} g per kg body weight</span></div>`
-        : '<p class="small muted">Enter your weight to see how much protein you need a day.</p>'}
-    </section>
-    <section class="card">
-      <div class="row-between"><h2 style="margin:0">Today's protein</h2><span class="dsp protein-today" id="protein-today">${fmtG(have)} g${need ? ` / ${need.grams} g` : ''}</span></div>
-      ${need ? bar(Math.min(1, have / need.grams), have >= need.grams ? 'good' : 'cyan') : ''}
-      <p class="small muted">Tap what you ate today to add it. Values are approximate.</p>
-      <div class="food-chips">${N.QUICK_FOODS.map((f) => {
-        const e = log.find((x) => x.id === f.id);
-        const c = e ? e.n : 0;
-        return `<div class="food-chip ${c ? 'on' : ''}"><button class="fc-add" data-action="food-add" data-arg="${f.id}"><b>${esc(f.name)}</b><span class="tiny muted">${esc(f.portion)} · ${f.protein} g</span></button>${c ? `<span class="fc-n">×${c}</span><button class="fc-minus" data-action="food-sub" data-arg="${f.id}" aria-label="Remove one ${esc(f.name)}">−</button>` : ''}</div>`;
-      }).join('')}</div>
-      ${made.length ? `<div class="made-list"><span class="tiny muted">From recipes</span>${made.map((e) => { const r = N.recipeById(e.id.slice(7)); return `<div class="row-between"><span class="small">${esc(r ? r.name : 'Recipe')} ×${e.n} · ${fmtG(e.g * e.n)} g</span><button class="fc-minus" data-action="food-sub" data-arg="${e.id}" aria-label="Remove">−</button></div>`; }).join('')}</div>` : ''}
-      ${need ? (gap >= 10
-        ? `<div class="gap-box"><p class="small"><b>You are about ${gap} g short on protein.</b> Try a one-scoop recipe?</p><p class="dsp gap-q">Sweet or savoury?</p><div class="row"><button class="btn btn-gold" data-action="go-recipes" data-arg="sweet">Sweet</button><button class="btn btn-secondary" data-action="go-recipes" data-arg="savoury">Savoury</button></div></div>`
-        : `<p class="small good-text gap-ok">${have >= need.grams ? 'Nice! You have reached today\'s target.' : 'Nice! You are close to today\'s target.'}</p>`) : ''}
-    </section>
-    <section class="card tip small">${icons.info}<p><b>Food first, then the scoop.</b> Dal, paneer, curd, eggs and sprouts are the best sources of protein. Use a scoop when you are short. ${NUTRI_DISCLAIMER}</p></section>
-    <div class="menu-grid zone-grid">
-      <button class="menu-tile" data-action="go" data-arg="recipes">${icons.pot}<span>Recipes</span></button>
-      <button class="menu-tile" data-action="go" data-arg="proteins">${icons.jar}<span>Proteins</span></button>
-      <button class="menu-tile" data-action="go" data-arg="slash">${icons.blade}<span>Plate Slash</span></button>
-      <button class="menu-tile" data-action="go" data-arg="help/nutrition">${icons.info}<span>How it works</span></button>
     </div>`;
+}
+
+function mineBanner(where) {
+  const p = N.productById(nut().myProtein);
+  if (!p) return `<section class="card mine-banner none">${icons.jar}<p class="small"><b>Choose your protein</b> and every recipe it suits will use it.</p><button class="btn btn-secondary btn-small" data-action="go" data-arg="proteins">Choose</button></section>`;
+  return `<section class="card mine-banner"><span class="prod-tub" style="--c:${p.color}">${icons.jar}</span><p class="small"><span class="tiny muted">Your protein</span><b>${esc(N.productName(p))}</b><span class="tiny">${fmtG(p.protein)} g protein per scoop · used in ${N.recipesUsing(p.id)} of ${N.RECIPES.length} recipes</span></p>${where === 'recipes' ? '<button class="btn btn-ghost btn-small" data-action="go" data-arg="proteins">Change</button>' : ''}</section>`;
 }
 
 function renderRecipes() {
   const n = nut();
   const taste = n.taste || '';
   const open = ui.pantryOpen ?? n.have.length === 0;
-  const list = N.matchRecipes(n.have, taste || null);
-  const chips = (ids) => ids.map((id) => { const ing = N.ingredientById(id); return `<button class="pchip ${n.have.includes(id) ? 'on' : ''}" data-action="pantry" data-arg="${id}">${esc(ing.name)}</button>`; }).join('');
+  const { canMake, missing } = N.splitRecipes(n.have, taste || null);
+  const chip = (id) => { const ing = N.ingredientById(id); return `<button class="pchip ${n.have.includes(id) ? 'on' : ''}" data-action="pantry" data-arg="${id}" data-name="${esc(ing.name.toLowerCase())}">${esc(ing.name)}</button>`; };
+  const picked = n.have.filter((id) => N.ingredientById(id));
   screen.innerHTML = `
     ${zoneTop(icons.pot, 'Recipes')}
-    <section class="card">
-      <div class="row-between"><h2 style="margin:0">What's in your kitchen?</h2><button class="link-btn" data-action="pantry-toggle">${open ? 'Done' : `Edit · ${n.have.length} items`}</button></div>
-      ${open ? N.GROUPS.map((g) => `<div class="pgroup"><span class="tiny muted">${esc(g.name)}</span><div class="pchips">${chips(N.INGREDIENTS.filter((i) => i.group === g.id).map((i) => i.id))}</div></div>`).join('')
-        : `<div class="pchips">${n.have.length ? chips(n.have) : '<span class="small muted">Nothing selected yet.</span>'}</div>`}
-      <button class="pchip soon" disabled>${icons.camera}<span>Find ingredients from a photo · coming soon</span></button>
-      <p class="tiny muted">Always assumed to be at home: ${esc(N.PANTRY)}.</p>
-    </section>
-    <div class="seg taste-seg">${[['sweet', 'Sweet'], ['savoury', 'Savoury'], ['', 'Both']].map(([id, label]) => `<button class="${taste === id ? 'active' : ''}" data-action="nut-taste" data-arg="${id}">${label}</button>`).join('')}</div>
-    <p class="tiny muted">Every recipe uses exactly one scoop of Tata 1mg protein. Recipes you can make with what you have come first.</p>
-    <div class="recipe-list">${list.map(({ recipe, missing }) => recipeCard(recipe, missing)).join('')}</div>`;
+    <div class="recipes-layout">
+      <aside class="recipes-side">
+        <section class="card pantry-card">
+          <div class="row-between"><h2 style="margin:0">What's in your kitchen?</h2><button class="link-btn" data-action="pantry-toggle">${open ? 'Done' : 'Edit'}</button></div>
+          <p class="tiny muted pantry-count">${picked.length ? `${picked.length} selected` : 'Tap everything you have at home.'}${picked.length ? ' · <button class="link-btn" data-action="pantry-clear">Clear all</button>' : ''}</p>
+          ${open ? `<label class="field pantry-search"><span class="sr-only">Search ingredients</span><input id="pantry-q" type="search" placeholder="Search ingredients" autocomplete="off"></label>
+            ${N.GROUPS.map((g) => `<div class="pgroup" data-group="${g.id}"><span class="pgroup-name">${esc(g.name)}</span><div class="pchips">${N.INGREDIENTS.filter((i) => i.group === g.id).map((i) => chip(i.id)).join('')}</div></div>`).join('')}`
+            : `<div class="pchips">${picked.length ? picked.map(chip).join('') : '<span class="small muted">Nothing selected yet.</span>'}</div>`}
+          <p class="tiny muted">Always assumed to be at home: ${esc(N.PANTRY)}.</p>
+        </section>
+      </aside>
+      <div class="recipes-main">
+        ${mineBanner('recipes')}
+        <div class="seg taste-seg">${[['sweet', 'Sweet'], ['savoury', 'Savoury'], ['', 'Both']].map(([id, label]) => `<button class="${taste === id ? 'active' : ''}" data-action="nut-taste" data-arg="${id}">${label}</button>`).join('')}</div>
+        <p class="tiny muted">Every recipe uses exactly one scoop of protein.</p>
+        ${picked.length ? `
+          <section class="recipe-group can">
+            <h2 class="rg-head">${icons.check}You can make these <span class="rg-n">${canMake.length}</span></h2>
+            ${canMake.length ? `<div class="recipe-list">${canMake.map(({ recipe }) => recipeCard(recipe, [])).join('')}</div>` : '<p class="small muted rg-empty">Nothing yet with what you have. The recipes below show what is missing.</p>'}
+          </section>
+          <section class="recipe-group miss">
+            <h2 class="rg-head">${icons.info}Missing a few <span class="rg-n">${missing.length}</span></h2>
+            <p class="tiny muted">Fewest missing first.</p>
+            <div class="recipe-list">${missing.map(({ recipe, missing: m }) => recipeCard(recipe, m)).join('')}</div>
+          </section>`
+          : `<section class="recipe-group"><h2 class="rg-head">All recipes <span class="rg-n">${canMake.length + missing.length}</span></h2><p class="tiny muted">Select what is in your kitchen to see what you can make right now.</p><div class="recipe-list">${[...canMake, ...missing].map(({ recipe }) => recipeCard(recipe, null)).join('')}</div></section>`}
+      </div>
+    </div>`;
+  const q = document.getElementById('pantry-q');
+  if (q) {
+    q.value = ui.pantryQ || '';
+    const filter = () => {
+      const t = q.value.trim().toLowerCase();
+      ui.pantryQ = q.value;
+      document.querySelectorAll('.pantry-card .pgroup').forEach((g) => {
+        let shown = 0;
+        g.querySelectorAll('.pchip').forEach((c) => { const ok = !t || c.dataset.name.includes(t); c.hidden = !ok; if (ok) shown++; });
+        g.hidden = shown === 0;
+      });
+    };
+    q.addEventListener('input', filter);
+    if (ui.pantryQ) filter();
+  }
 }
 
 function recipeCard(r, missing) {
-  const t = N.recipeTotals(r, N.productFor(r, nut().myProtein).id);
-  return `<button class="card recipe-card" data-action="go" data-arg="recipe/${r.id}">
+  const ch = N.productChoice(r, nut().myProtein);
+  const t = N.recipeTotals(r, ch.product.id);
+  const status = missing == null ? ''
+    : missing.length ? `<span class="rc-miss">Missing ${missing.length}: ${missing.map((id) => esc(N.ingredientById(id).name)).join(', ')}</span>`
+      : `<span class="rc-have">${icons.check}You have everything</span>`;
+  return `<button class="card recipe-card ${missing && !missing.length ? 'can' : ''}" data-action="go" data-arg="recipe/${r.id}">
     <span class="rc-top"><span class="chip ${r.taste === 'sweet' ? 'chip-gold' : 'chip-cyan'}">${r.taste === 'sweet' ? 'Sweet' : 'Savoury'}</span><span class="tiny muted rc-time">${icons.clock}${r.mins} min · makes ${r.serves}</span></span>
     <span class="rc-name">${esc(r.name)}</span>
     <span class="rc-protein"><b class="dsp">${fmtG(t.perServing)} g</b><span class="tiny muted">protein per ${r.servingName}</span></span>
-    <span class="tiny ${missing.length ? 'muted' : 'good-text'}">${missing.length ? `Missing: ${missing.map((id) => esc(N.ingredientById(id).name)).join(', ')}` : 'You have everything'}</span>
+    <span class="rc-prod"><i style="background:${ch.product.color}"></i><span class="tiny">${ch.mine ? 'Your protein · ' : ''}${esc(ch.product.line)} · ${esc(ch.product.flavour)}</span></span>
+    ${status}
   </button>`;
 }
 
@@ -2244,58 +2323,73 @@ function renderRecipe(id) {
   const r = N.recipeById(id);
   if (!r) { go('recipes'); return; }
   const n = nut();
+  const options = N.productsFor(r);
+  const choice = N.productChoice(r, n.myProtein);
   const pick = ui.recipeProduct && ui.recipeProduct[r.id];
-  const pid = pick && r.fits.includes(pick) ? pick : N.productFor(r, n.myProtein).id;
+  const pid = pick && options.some((o) => o.id === pick) ? pick : choice.product.id;
   const t = N.recipeTotals(r, pid);
   const p = t.product;
+  const miss = N.missingFor(r, n.have);
+  const diet = p.base === 'whey' ? 'This protein contains milk.' : p.base === 'milk_soy' ? 'This protein contains milk and soya.' : p.base === 'egg' ? 'This protein contains egg.' : 'This protein is vegan.';
   screen.innerHTML = `
     ${backBar(esc(r.name), 'recipes')}
-    <section class="card">
-      <div class="rc-top"><span class="chip ${r.taste === 'sweet' ? 'chip-gold' : 'chip-cyan'}">${r.taste === 'sweet' ? 'Sweet' : 'Savoury'}</span><span class="tiny muted rc-time">${icons.clock}${r.mins} min · makes ${r.serves} ${r.servingName}${r.serves > 1 ? 's' : ''}</span></div>
-      <div class="hd" style="font-size:11px;margin:12px 0 6px">Protein scoop</div>
-      <div class="prod-pick">${r.fits.map((fid) => { const q = N.productById(fid); return `<button class="prod-chip ${fid === pid ? 'on' : ''}" data-action="recipe-product" data-arg="${r.id}:${fid}"><i style="background:${q.color}"></i><span><b>${esc(q.line)}</b><span class="tiny muted">${esc(q.flavour)}</span></span></button>`; }).join('')}</div>
-      ${r.taste === 'savoury' && p.id === 'uc_vanilla' ? `<p class="tiny muted savoury-note">${icons.info}Vanilla Bean is the mildest Tata 1mg flavour, so it blends into savoury food. Unflavoured protein works even better.</p>` : ''}
-    </section>
-    <section class="card">
-      <h2>Ingredients</h2>
-      <ul class="ing-list"><li><b>1 scoop</b><span>${esc(N.productName(p))}</span></li>${r.items.map(([iid, q]) => `<li><b>${esc(N.qtyLabel(iid, q))}</b><span>${esc(N.ingredientById(iid).name)}</span></li>`).join('')}</ul>
-    </section>
-    <section class="card"><h2>How to make it</h2><ol class="steps-list">${r.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></section>
-    <section class="card protein-card">
-      <h2>Protein in this recipe</h2>
-      <table class="table protein-table">
-        <tr><th>Ingredient</th><th>Amount</th><th>Protein</th></tr>
-        ${t.lines.map((l, i) => `<tr class="${i === 0 ? 'scoop' : ''}"><td>${esc(i === 0 ? `Tata 1mg ${p.line} (${p.flavour})` : l.name)}</td><td>${esc(l.qty)}</td><td>${fmtG(l.protein)} g</td></tr>`).join('')}
-        ${t.main ? `<tr class="sub"><td colspan="2">Subtotal: scoop + ${esc(t.main.name.toLowerCase())}</td><td>${fmtG(t.subtotal)} g</td></tr>` : ''}
-        <tr class="tot"><td colspan="2">Total</td><td>${fmtG(t.total)} g</td></tr>
-        ${r.serves > 1 ? `<tr class="per"><td colspan="2">Per ${r.servingName} (makes ${r.serves})</td><td>${fmtG(t.perServing)} g</td></tr>` : ''}
-      </table>
-      <p class="tiny muted">Scoop: ${p.protein} g protein per serving from Tata 1mg's product page. Other ingredients: approximate values from common food tables. Check your pack label.</p>
-    </section>
-    <button class="btn btn-gold btn-block" data-action="open-1mg" data-arg="${p.id}">${icons.jar} Get ${esc(p.line)} on Tata 1mg</button>
-    <button class="btn btn-secondary btn-block" data-action="food-add-recipe" data-arg="${r.id}:${t.perServing}">I had this: add ${fmtG(t.perServing)} g to today</button>
-    <p class="tiny muted">${esc(NUTRI_DISCLAIMER)} ${p.base === 'whey' ? 'This protein contains milk.' : p.base === 'egg' ? 'This protein contains egg.' : 'This protein is vegan.'}</p>`;
+    <div class="recipe-detail">
+      <div class="rd-col">
+        <section class="card">
+          <div class="rc-top"><span class="chip ${r.taste === 'sweet' ? 'chip-gold' : 'chip-cyan'}">${r.taste === 'sweet' ? 'Sweet' : 'Savoury'}</span><span class="tiny muted rc-time">${icons.clock}${r.mins} min · makes ${r.serves} ${r.servingName}${r.serves > 1 ? 's' : ''}</span></div>
+          ${r.note ? `<p class="tiny muted" style="margin:8px 0 0">${esc(r.note)}</p>` : ''}
+          <div class="hd" style="font-size:11px;margin:12px 0 6px">Protein scoop</div>
+          <div class="prod-pick">${options.map((q) => `<button class="prod-chip ${q.id === pid ? 'on' : ''}" data-action="recipe-product" data-arg="${r.id}:${q.id}"><i style="background:${q.color}"></i><span><b>${esc(q.line)}</b><span class="tiny muted">${esc(q.flavour)} · ${fmtG(q.protein)} g${q.id === n.myProtein ? ' · yours' : ''}</span></span></button>`).join('')}</div>
+          ${choice.reason && pid === choice.product.id ? `<p class="tiny muted savoury-note">${icons.info}${esc(choice.reason)}</p>` : ''}
+          ${r.taste === 'savoury' ? `<p class="tiny muted savoury-note">${icons.info}Vanilla is the mildest flavour, so it blends into savoury food.</p>` : ''}
+        </section>
+        <section class="card">
+          <h2>Ingredients</h2>
+          ${n.have.length ? (miss.length ? `<p class="small rc-miss">Missing ${miss.length}: ${miss.map((x) => esc(N.ingredientById(x).name)).join(', ')}</p>` : `<p class="small rc-have">${icons.check}You have everything</p>`) : ''}
+          <ul class="ing-list"><li><b>1 scoop</b><span>${esc(N.productName(p))}</span></li>${r.items.map(([iid, q]) => `<li class="${n.have.length && miss.includes(iid) ? 'missing' : ''}"><b>${esc(N.qtyLabel(iid, q))}</b><span>${esc(N.ingredientById(iid).name)}</span></li>`).join('')}</ul>
+        </section>
+        <section class="card"><h2>How to make it</h2><ol class="steps-list">${r.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></section>
+      </div>
+      <div class="rd-col">
+        <section class="card protein-card">
+          <h2>Protein in this recipe</h2>
+          <table class="table protein-table">
+            <tr><th>Ingredient</th><th>Amount</th><th>Protein</th></tr>
+            ${t.lines.map((l, i) => `<tr class="${i === 0 ? 'scoop' : ''}"><td>${esc(i === 0 ? N.productShort(p) : l.name)}</td><td>${esc(l.qty)}</td><td>${fmtG(l.protein)} g</td></tr>`).join('')}
+            ${t.main ? `<tr class="sub"><td colspan="2">Subtotal: scoop + ${esc(t.main.name.toLowerCase())}</td><td>${fmtG(t.subtotal)} g</td></tr>` : ''}
+            <tr class="tot"><td colspan="2">Total</td><td>${fmtG(t.total)} g</td></tr>
+            ${r.serves > 1 ? `<tr class="per"><td colspan="2">Per ${r.servingName} (makes ${r.serves})</td><td>${fmtG(t.perServing)} g</td></tr>` : ''}
+          </table>
+          <p class="tiny muted">Scoop: ${fmtG(p.protein)} g protein per serving from its Tata 1mg product page. Other ingredients: approximate values from common food tables. Check your pack label.</p>
+        </section>
+        <button class="btn btn-gold btn-block" data-action="open-1mg" data-arg="${p.id}">${icons.jar} Get ${esc(p.line)} on Tata 1mg</button>
+        <button class="btn btn-secondary btn-block" data-action="food-add-recipe" data-arg="${r.id}:${t.perServing}">I had this: add ${fmtG(t.perServing)} g to today</button>
+        <p class="tiny muted">${esc(NUTRI_DISCLAIMER)} ${diet}</p>
+      </div>
+    </div>`;
 }
 
 function renderProteins() {
   const my = nut().myProtein;
-  const lines = [...new Set(N.PRODUCTS.map((p) => p.line))];
+  const lines = [...new Set(N.PRODUCTS.map((p) => `${p.brand} ${p.line}`))];
   screen.innerHTML = `
     ${zoneTop(icons.jar, 'Proteins')}
-    <p class="small muted">Every recipe uses one scoop of one of these Tata 1mg proteins. Choose yours and recipes will use it when it suits them.</p>
-    ${lines.map((line) => `<section class="card"><h2>${esc(line)}</h2>${N.PRODUCTS.filter((p) => p.line === line).map((p) => `
-      <div class="prod-row">
+    ${mineBanner('proteins')}
+    <p class="small muted">Every recipe uses one scoop of protein. Mark yours as <b>Mine</b>: every recipe whose flavour it suits switches to it, with the protein numbers updated.</p>
+    <div class="prod-grid">${lines.map((line) => `<section class="card"><h2>${esc(line)}</h2>${N.PRODUCTS.filter((p) => `${p.brand} ${p.line}` === line).map((p) => `
+      <div class="prod-row ${my === p.id ? 'mine' : ''}">
         <span class="prod-tub" style="--c:${p.color}">${icons.jar}</span>
-        <span class="grow"><b>${esc(p.flavour)}</b><span class="tiny">${p.protein} g protein per serving · ${esc(N.BASE_LABEL[p.base])}</span><span class="tiny muted">${esc(p.notes)}</span></span>
-        <span class="prod-acts"><button class="chip ${my === p.id ? 'chip-good' : ''}" data-action="my-protein" data-arg="${p.id}">${my === p.id ? `${icons.check}Mine` : 'Choose'}</button><button class="link-btn" data-action="open-1mg" data-arg="${p.id}">View</button></span>
-      </div>`).join('')}</section>`).join('')}
-    <p class="tiny muted">Protein per serving as listed on Tata 1mg's product pages. Always check the label on your pack.</p>`;
+        <span class="grow"><b>${esc(p.flavour)}</b><span class="tiny">${fmtG(p.protein)} g protein per serving${p.serve ? ` (${p.serve} g)` : ''} · ${esc(N.BASE_LABEL[p.base])}</span><span class="tiny muted">${esc(p.notes)} Used in ${N.recipesUsing(p.id)} recipes.</span></span>
+        <span class="prod-acts"><button class="chip ${my === p.id ? 'chip-good' : ''}" data-action="my-protein" data-arg="${p.id}" aria-pressed="${my === p.id}">${my === p.id ? `${icons.check}Mine` : 'Choose'}</button><button class="link-btn" data-action="open-1mg" data-arg="${p.id}">View</button></span>
+      </div>`).join('')}</section>`).join('')}</div>
+    <p class="tiny muted">Protein per serving as listed on each product's Tata 1mg page. Always check the label on your pack.</p>`;
 }
 
 // ---------- Plate Slash ----------
 let slash = null;
 
 function renderSlash() {
+  loadFoodArt(); // detailed food art, drawn once into images
   stopSlash();
   const g = state.game;
   const coins = slashCoinsToday(g, today());
@@ -3217,7 +3311,7 @@ function renderSettings() {
       <p class="small">${serverStatus}</p>
       ${cfg.configured ? '<button class="btn btn-secondary btn-block" data-action="sync">Sync now</button>' : ''}
       <details class="advanced"><summary>Server connection (advanced)</summary>
-        <p class="tiny muted">For the person running the XPedition server: paste the Supabase project URL and the public (anon or publishable) key. See README.md.</p>
+        <p class="tiny muted">For the person running the Thrive 360 server: paste the Supabase project URL and the public (anon or publishable) key. See README.md.</p>
         <label class="field"><span>Server URL</span><input id="srv-url" placeholder="https://xxxx.supabase.co" value="${esc(state.server.url)}"></label>
         <label class="field"><span>Public key</span><input id="srv-key" placeholder="sb_publishable_... or eyJ..." value="${esc(state.server.key)}"></label>
         <button class="btn btn-secondary btn-block" data-action="save-server">Save and connect</button>
@@ -3225,17 +3319,17 @@ function renderSettings() {
     </section>
     <section class="card">
       <h2>Privacy</h2>
-      <p class="small muted">Camera video is processed on your phone and never uploaded or saved. XPedition reads your step count, and uses GPS only while you track a run or walk; the route stays on your phone.${native.available ? '' : ' On iPhone, the motion sensor counts your steps during a run or walk.'} The leaderboard shows your display name, colour, level and rank. Your workout numbers (reps, time, distance, steps) are sent to the XPedition server only when the online leaderboard is connected.${native.available ? ' The app checks the XPedition website for updates; nothing about you is sent with these checks.' : ''}</p>
+      <p class="small muted">Camera video is processed on your phone and never uploaded or saved. Thrive 360 reads your step count, and uses GPS only while you track a run or walk; the route stays on your phone.${native.available ? '' : ' On iPhone, the motion sensor counts your steps during a run or walk.'} The leaderboard shows your display name, colour, level and rank. Your workout numbers (reps, time, distance, steps) are sent to the Thrive 360 server only when the online leaderboard is connected.${native.available ? ' The app checks the Thrive 360 website for updates; nothing about you is sent with these checks.' : ''}</p>
     </section>
     <section class="card">
       <h2>App updates</h2>
       ${native.available ? `
-        <p class="small" data-action="version-tap">XPedition ${APP_VERSION} · build ${native.versionCode()}${native.webVersion() ? ` · live update ${native.webVersion()}` : ''}</p>
-        ${ui.apkUpdate && Number(ui.apkUpdate.versionCode) > native.versionCode() ? `<button class="btn btn-gold btn-block" data-action="apk-update">Install XPedition ${esc(ui.apkUpdate.versionName || '')}</button>` : ''}
+        <p class="small" data-action="version-tap">Thrive 360 ${APP_VERSION} · build ${native.versionCode()}${native.webVersion() ? ` · live update ${native.webVersion()}` : ''}</p>
+        ${ui.apkUpdate && Number(ui.apkUpdate.versionCode) > native.versionCode() ? `<button class="btn btn-gold btn-block" data-action="apk-update">Install Thrive 360 ${esc(ui.apkUpdate.versionName || '')}</button>` : ''}
         ${ui.webUpdateReady ? '<button class="btn btn-gold btn-block" data-action="restart-app">Restart to finish the update</button>' : ''}
         <button class="btn btn-secondary btn-block" data-action="check-update">Check for updates</button>
         <p class="tiny muted">Small updates download by themselves and are used the next time you open the app. Bigger ones show an Update button. Never uninstall the app to update: your progress is saved on this phone.</p>`
-        : `<p class="small" data-action="version-tap">XPedition ${APP_VERSION}</p><p class="small muted">This version always loads the newest version when you are online. If you still see an old version, close it fully and open it again.</p>`}
+        : `<p class="small" data-action="version-tap">Thrive 360 ${APP_VERSION}</p><p class="small muted">This version always loads the newest version when you are online. If you still see an old version, close it fully and open it again.</p>`}
     </section>
     <section class="card">
       <h2>Reset all progress</h2>
@@ -3247,7 +3341,7 @@ function renderSettings() {
       <p class="small muted">Removes your account from the leaderboard server and erases everything on this phone.</p>
       <button class="btn btn-danger btn-block" data-action="delete-all">Delete my account and data</button>
     </section>
-    <p class="tiny muted center">XPedition ${APP_VERSION} (${esc(native.version())})</p>`;
+    <p class="tiny muted center">Thrive 360 ${APP_VERSION} (${esc(native.version())})</p>`;
 }
 
 async function saveProfile() {
@@ -3295,6 +3389,7 @@ async function resetProgress() {
   Object.assign(state, fresh, keep);
   state.game = G.resetGame();
   state.settings.seen3 = true;
+  state.settings.seen32 = true;
   persist();
   closeModal();
   toast('All progress reset. Choose your class to start again.', 'good');
@@ -3354,7 +3449,7 @@ document.addEventListener('click', async (ev) => {
       const err = document.getElementById('name-error');
       ui.ageOk = document.getElementById('age-check').checked;
       if (!NAME_RE.test(name)) { err.textContent = 'Use 2 to 20 letters, numbers, spaces, dots, dashes or underscores.'; return; }
-      if (!ui.ageOk) { err.textContent = 'XPedition is for people aged 13 and over.'; return; }
+      if (!ui.ageOk) { err.textContent = 'Thrive 360 is for people aged 13 and over.'; return; }
       ui.draftName = name;
       ui.onboardStep = 3;
       renderOnboarding();
@@ -3444,7 +3539,7 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'share-code': {
-      const text = `Join me on XPedition and add my friend code: ${state.server.friendCode}`;
+      const text = `Join me on Thrive 360 and add my friend code: ${state.server.friendCode}`;
       if (!native.share(text)) {
         try { await navigator.clipboard.writeText(state.server.friendCode); toast('Friend code copied'); } catch (e) { toast(state.server.friendCode); }
       }
@@ -3514,7 +3609,8 @@ document.addEventListener('click', async (ev) => {
     case 'nut-activity': nut().activity = arg; persist(); renderFood(); break;
     case 'food-add': case 'food-sub': {
       const log = nut().log;
-      log[today()] = N.addToLog(log[today()], arg, action === 'food-add' ? 1 : -1);
+      // a scoop counts as the player's own protein (its grams are stored with the entry)
+      log[today()] = N.addToLog(log[today()], arg, action === 'food-add' ? 1 : -1, arg === 'scoop' ? N.scoopProtein(nut().myProtein) : null);
       persist();
       renderFood();
       break;
@@ -3539,13 +3635,23 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'nut-taste': nut().taste = arg || null; persist(); renderRecipes(); break;
+    case 'pantry-clear': nut().have = []; ui.pantryOpen = true; persist(); renderRecipes(); break;
     case 'recipe-product': {
       const [rid, pid] = String(arg).split(':');
       ui.recipeProduct = { ...(ui.recipeProduct || {}), [rid]: pid };
       renderRecipe(rid);
       break;
     }
-    case 'my-protein': nut().myProtein = nut().myProtein === arg ? null : arg; persist(); renderProteins(); break;
+    case 'my-protein': {
+      const n = nut();
+      n.myProtein = n.myProtein === arg ? null : arg;
+      ui.recipeProduct = {}; // recipes follow the new choice
+      persist();
+      renderProteins();
+      const p = N.productById(n.myProtein);
+      toast(p ? `${p.flavour} is now your protein: used in ${N.recipesUsing(p.id)} recipes` : 'Recipes use their suggested protein again', 'good');
+      break;
+    }
     case 'open-1mg': { const p = N.productById(arg); if (p) native.openUrl(p.url); break; }
     case 'slash-play': startSlash(); break;
     // warm-up and recovery
@@ -3687,7 +3793,7 @@ function onUpdateInfo(text) {
     if (manual) toast('Downloading an update…');
     return;
   }
-  if (manual) toast(`You have the newest version (XPedition ${APP_VERSION}).`, 'good');
+  if (manual) toast(`You have the newest version (Thrive 360 ${APP_VERSION}).`, 'good');
 }
 
 function onUpdateState(text) {
@@ -3696,10 +3802,10 @@ function onUpdateState(text) {
   if (!st) return;
   if (st.state === 'web_ready') {
     ui.webUpdateReady = true;
-    toast('Update downloaded. It is used the next time you open XPedition.', 'good');
+    toast('Update downloaded. It is used the next time you open Thrive 360.', 'good');
     if (currentRoute().name === 'settings') render();
   } else if (st.state === 'needs_permission') {
-    openModal(`<div class="confirm"><h2>Allow updates</h2><p class="muted small">Android asks you to allow XPedition to install its own updates. Turn on <b>Allow from this source</b>, come back here and tap Update again.</p><button class="btn btn-primary btn-block" data-action="apk-update">Update</button><button class="btn btn-ghost btn-block" data-action="modal-close">Later</button></div>`);
+    openModal(`<div class="confirm"><h2>Allow updates</h2><p class="muted small">Android asks you to allow Thrive 360 to install its own updates. Turn on <b>Allow from this source</b>, come back here and tap Update again.</p><button class="btn btn-primary btn-block" data-action="apk-update">Update</button><button class="btn btn-ghost btn-block" data-action="modal-close">Later</button></div>`);
   } else if (st.state === 'failed' && ui.apkUpdating) {
     toast(`The update could not be installed (${st.error}). Try again later.`, 'bad');
   }
@@ -3710,7 +3816,7 @@ function showUpdateModal(app) {
   const notes = Array.isArray(app.notes) ? app.notes.slice(0, 6) : [];
   openModal(`<div class="confirm">
     <div class="sys-head">${icons.sync || icons.info} Update available</div>
-    <h2>XPedition ${esc(app.versionName || '')}</h2>
+    <h2>Thrive 360 ${esc(app.versionName || '')}</h2>
     ${notes.length ? `<ul class="plain-list small">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
     <p class="tiny muted">Your progress is kept. Android will ask you to tap Update.</p>
     <button class="btn btn-primary btn-block" data-action="apk-update">Update</button>
@@ -3734,16 +3840,22 @@ if (state.profile && !window.__XP_NO_PORTAL__ && ['', 'home', 'food', 'portal'].
   history.replaceState(null, '', '#/portal');
 }
 if (state.profile && !state.settings.seen3) {
-  // Players from 2.0 (RepRank) see what changed in XPedition once.
+  // Players from 2.0 (RepRank) see what changed in Thrive 360 once.
   if (state.game.welcomed) ui.showWhatsNew = true;
   state.settings.seen3 = true;
+  persist();
+}
+if (state.profile && !state.settings.seen32) {
+  // Players from before 3.2 (XPedition) see the new name once; new players already met Thrive 360 on the welcome screen.
+  if (state.settings.seen3 && !ui.showWhatsNew && state.game.welcomed) ui.showRename = true;
+  state.settings.seen32 = true;
   persist();
 }
 if (state.profile && !state.game.welcomed) {
   // Players from version 1: a welcome gift for the game update. Their XP and history are untouched.
   state.game.welcomed = true;
   state.game.coins += 100;
-  G.addChest(state.game, 'bronze', 'XPedition welcome gift');
+  G.addChest(state.game, 'bronze', 'Thrive 360 welcome gift');
   ui.showWelcome = true;
   persist();
 }
