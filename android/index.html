@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d14">
+  <title>Download XPedition for Android</title>
+  <meta name="description" content="Download XPedition, the fitness RPG from Tata 1mg, for Android.">
+  <link rel="icon" type="image/png" href="../icons/icon-192.png">
+  <style>
+    :root { --bg: #06070d; --text: #eef1ff; --muted: #9aa3c0; --violet: #7c5cff; --cyan: #22d3ee; --gold: #ffc857; --green: #34d399; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: radial-gradient(90% 60% at 50% 0%, rgba(124, 92, 255, 0.28), transparent 70%), var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; display: flex; justify-content: center; padding: 28px 18px 40px; }
+    main { width: 100%; max-width: 440px; text-align: center; }
+    .logo { width: 84px; height: 84px; filter: drop-shadow(0 0 18px rgba(34, 211, 238, 0.45)); }
+    h1 { font-size: 40px; letter-spacing: 0.08em; margin: 10px 0 0; }
+    .tag { color: var(--cyan); font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; font-size: 13px; margin: 4px 0 22px; }
+    .card { background: rgba(13, 15, 28, 0.92); border: 1px solid rgba(124, 92, 255, 0.45); border-radius: 12px; padding: 20px; margin-bottom: 14px; text-align: left; }
+    .btn { display: block; width: 100%; padding: 16px; border-radius: 8px; border: 0; background: linear-gradient(90deg, #10b981, #059669); color: #fff; font-weight: 800; font-size: 18px; letter-spacing: 0.08em; text-transform: uppercase; text-decoration: none; text-align: center; box-shadow: 0 0 22px rgba(52, 211, 153, 0.45); }
+    .btn.alt { background: linear-gradient(90deg, var(--violet), #6d4ff2); box-shadow: 0 0 22px rgba(124, 92, 255, 0.45); }
+    .meta { color: var(--muted); font-size: 13px; text-align: center; margin: 10px 0 0; }
+    ol { margin: 0; padding-left: 22px; }
+    li { margin: 8px 0; }
+    b { color: var(--gold); font-weight: 700; }
+    h2 { font-size: 15px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--cyan); margin: 0 0 10px; }
+    .note { color: var(--muted); font-size: 14px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="g" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#7c5cff"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+      <path d="M24 3 L42 13.5 V34.5 L24 45 L6 34.5 V13.5 Z" fill="#141826" stroke="url(#g)" stroke-width="3"/>
+      <path d="M15 31 L24 24 L33 31" fill="none" stroke="#ffc857" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M15 23 L24 16 L33 23" fill="none" stroke="url(#g)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <h1>XPEDITION</h1>
+    <p class="tag">Fitness RPG · by Tata 1mg</p>
+
+    <section class="card" id="iphone" hidden>
+      <h2>On an iPhone?</h2>
+      <p class="note">The Android app does not install on iPhone. Use the iPhone version instead: open it in Safari, tap Share, then Add to Home Screen.</p>
+      <a class="btn alt" href="../">Open the iPhone version</a>
+    </section>
+
+    <section class="card">
+      <a class="btn" id="dl" href="XPedition-14.apk" download>Download for Android</a>
+      <p class="meta" id="meta">XPedition for Android · about 21 MB</p>
+    </section>
+
+    <section class="card">
+      <h2>Install in 3 steps</h2>
+      <ol>
+        <li>Tap <b>Download for Android</b>, then open the downloaded file.</li>
+        <li>If Android asks, allow your browser to <b>install unknown apps</b> (Settings → allow from this source), then go back.</li>
+        <li>Tap <b>Install</b>, then <b>Open</b>. Choose a name and start training.</li>
+      </ol>
+      <p class="note">Already have XPedition? It updates itself, so there is nothing to download again.</p>
+    </section>
+
+    <section class="card">
+      <h2>Laptop</h2>
+      <p class="note">Open the web version in Chrome, Edge or Safari and use Install (or File → Add to Dock on a Mac).</p>
+      <a class="btn alt" href="../">Open the web version</a>
+    </section>
+  </main>
+  <script>
+    // Always link the newest Android build listed in version.json, so printed QR codes never go out of date.
+    fetch('version.json', { cache: 'no-store' }).then((r) => r.json()).then((v) => {
+      const d = v.download || v.app;
+      if (d && d.url) {
+        document.getElementById('dl').href = d.url;
+        document.getElementById('meta').textContent = `XPedition ${d.versionName || ''} for Android · about 21 MB`;
+      }
+    }).catch(() => {});
+    if (/iPhone|iPad|iPod/.test(navigator.userAgent)) document.getElementById('iphone').hidden = false;
+  </script>
+</body>
+</html>
