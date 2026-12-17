@@ -6,6 +6,7 @@ import * as G from './game.js';
 import { avatarSvg, itemArt } from './avatar.js';
 import { monsterSvg } from './monsters.js';
 import { helpTopics } from './help.js';
+import { checkPasscode, maxOut, MAX_LEVEL } from './maxout.js';
 import { loadState, saveState, getDay, clearState, uuid, defaultState } from './store.js';
 import { api, serverConfig } from './api.js';
 import { native } from './native.js';
@@ -369,6 +370,7 @@ async function ensureRegistered() {
 }
 
 async function sync() {
+  if (state.maxed) { ui.sync = 'off'; refreshChrome(); return; } // a maxed-out account never reaches the leaderboard
   const cfg = serverConfig(state);
   if (!cfg.configured || !state.profile) { ui.sync = cfg.configured ? 'idle' : 'off'; refreshChrome(); return; }
   if (syncing) return;
@@ -448,7 +450,7 @@ const TABS = [
   { id: 'board', label: 'Ranks', icon: icons.board },
 ];
 // Screens that belong to the Hero tab (also where the Android back button returns to).
-const HERO_SCREENS = ['profile', 'settings', 'history', 'log', 'rules', 'help', 'class', 'skills', 'gear', 'achievements', 'trials'];
+const HERO_SCREENS = ['profile', 'settings', 'history', 'log', 'rules', 'help', 'maxout', 'class', 'skills', 'gear', 'achievements', 'trials'];
 
 function tabFor(name) {
   if (HERO_SCREENS.includes(name) || name === 'hero') return 'hero';
@@ -486,7 +488,7 @@ function render() {
   if (name !== 'chest') ui.lastLoot = null;
   const view = {
     home: renderHub, train: renderTrain, workout: renderWorkout, board: renderBoard, profile: renderHero, hero: renderHero,
-    settings: renderSettings, history: renderHistory, log: renderLog, rules: () => renderHelp('xp'), help: renderHelp, run: renderRun,
+    settings: renderSettings, history: renderHistory, log: renderLog, rules: () => renderHelp('xp'), help: renderHelp, maxout: renderMaxOut, run: renderRun,
     quests: renderQuests, dungeons: renderDungeons, dungeon: renderDungeonBrief, class: renderClass, skills: renderSkills,
     gear: renderGear, shop: renderShop, chest: renderChest, achievements: renderAchievements, map: renderMap,
     trials: renderTrials, social: renderSocial,
@@ -1695,7 +1697,11 @@ function renderBoard() {
   const board = ui.board;
   const seg = `<div class="seg">${[['global', 'Global'], ['weekly', 'This week'], ['friends', 'Friends']].map(([id, label]) => `<button class="${board === id ? 'active' : ''}" data-action="board" data-arg="${id}">${label}</button>`).join('')}</div>`;
   let body = '';
-  if (!cfg.configured) {
+  if (state.maxed) {
+    body = `
+      <section class="card notice"><p><b>This account is maxed out.</b> Maxed-out accounts are for seeing the whole game and are not on the leaderboard. Reset all progress in Settings to play for real.</p></section>
+      <div class="lb-list">${boardRow({ rank: 1, name: state.profile.name, color: state.profile.color, level: level(), xp: state.totals.xp, is_me: true }, 'global', -1)}</div>`;
+  } else if (!cfg.configured) {
     body = `
       <section class="card notice"><p><b>The online leaderboard is not connected yet.</b> Your XP and level are saved on this phone. Once this app is connected to a XPedition server, you will see everyone here.</p></section>
       <div class="lb-list">${boardRow({ rank: 1, name: state.profile.name, color: state.profile.color, level: level(), xp: state.totals.xp, is_me: true }, 'global', -1)}</div>`;
@@ -1945,6 +1951,45 @@ function helpCard() {
   </section>`;
 }
 
+// max out (maxout.js): a finished account to see the whole game, behind a passcode
+function renderMaxOut() {
+  screen.innerHTML = `
+    ${backBar('Max out this account', 'settings')}
+    <section class="card">
+      <p class="small">This turns the account on this device into a finished one: level ${MAX_LEVEL} Legend, all gear, every skill and stat point, all dungeons and tower floors cleared, every chapter, achievement and title, the whole world map, and plenty of coins.</p>
+      <p class="small"><b>Your current progress on this device is replaced and cannot be brought back.</b> A maxed-out account is never sent to the leaderboard. Your name and colour stay.</p>
+      <label class="field"><span>Passcode</span><input id="maxout-code" type="password" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX"></label>
+      <p class="small bad-text" id="maxout-msg" role="alert"></p>
+      <button class="btn btn-danger btn-block" data-action="maxout-go">Max out this account</button>
+    </section>`;
+  setTimeout(() => {
+    const el = document.getElementById('maxout-code');
+    if (!el) return;
+    el.focus();
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter') maxOutNow(); });
+  }, 50);
+}
+
+async function maxOutNow() {
+  const input = document.getElementById('maxout-code');
+  const msg = document.getElementById('maxout-msg');
+  if (!input || !state.profile) return;
+  if (!(await checkPasscode(input.value))) {
+    if (msg) msg.textContent = 'Wrong passcode.';
+    input.select();
+    return;
+  }
+  if (native.available && native.runActive()) native.stopRun();
+  native.clearRun();
+  webRun.clear();
+  stopCamera();
+  workout = null;
+  maxOut(state, today());
+  persist();
+  toast(`Account maxed out: level ${MAX_LEVEL}, everything unlocked.`, 'gold');
+  go('hub');
+}
+
 // ---------- game screens ----------
 function backBar(title, to = 'home', right = '<span></span>') {
   return `<header class="topbar"><button class="icon-btn" data-action="go" data-arg="${to}" aria-label="Back">${icons.back}</button><h1>${title}</h1>${right}</header>`;
@@ -2096,7 +2141,9 @@ const KIND_WORDS = { pushup: 'push-ups', squat: 'squats', situp: 'sit-ups', plan
 
 function forYou(d) {
   if (d.kind === 'run') return '';
-  return `About ${G.repsFor(state, level(), d)} ${KIND_WORDS[d.kind]} for you now`;
+  const n = G.repsFor(state, level(), d);
+  const word = KIND_WORDS[d.kind];
+  return `About ${n} ${n === 1 && /s$/.test(word) && d.kind !== 'plank' ? word.replace(/s$/, '') : word} for you now`;
 }
 
 function renderDungeons() {
@@ -2506,12 +2553,12 @@ function renderSettings() {
     <section class="card">
       <h2>App updates</h2>
       ${native.available ? `
-        <p class="small">XPedition ${APP_VERSION} · build ${native.versionCode()}${native.webVersion() ? ` · live update ${native.webVersion()}` : ''}</p>
+        <p class="small" data-action="version-tap">XPedition ${APP_VERSION} · build ${native.versionCode()}${native.webVersion() ? ` · live update ${native.webVersion()}` : ''}</p>
         ${ui.apkUpdate && Number(ui.apkUpdate.versionCode) > native.versionCode() ? `<button class="btn btn-gold btn-block" data-action="apk-update">Install XPedition ${esc(ui.apkUpdate.versionName || '')}</button>` : ''}
         ${ui.webUpdateReady ? '<button class="btn btn-gold btn-block" data-action="restart-app">Restart to finish the update</button>' : ''}
         <button class="btn btn-secondary btn-block" data-action="check-update">Check for updates</button>
         <p class="tiny muted">Small updates download by themselves and are used the next time you open the app. Bigger ones show an Update button. Never uninstall the app to update: your progress is saved on this phone.</p>`
-        : '<p class="small muted">The iPhone version always loads the newest version when you are online. If you still see an old version, close it fully and open it again.</p>'}
+        : `<p class="small" data-action="version-tap">XPedition ${APP_VERSION}</p><p class="small muted">This version always loads the newest version when you are online. If you still see an old version, close it fully and open it again.</p>`}
     </section>
     <section class="card">
       <h2>Reset all progress</h2>
@@ -2782,6 +2829,11 @@ document.addEventListener('click', async (ev) => {
       openModal(`<div class="confirm"><h2>Are you sure?</h2><p class="muted small">You will start again at level 1 with nothing. This cannot be undone.</p><button class="btn btn-danger btn-block" data-action="reset-confirm">Yes, reset everything</button><button class="btn btn-ghost btn-block" data-action="modal-close">Keep my progress</button></div>`);
       break;
     case 'reset-confirm': resetProgress(); break;
+    case 'version-tap':
+      ui.versionTaps = (ui.versionTaps || 0) + 1;
+      if (ui.versionTaps >= 7) { ui.versionTaps = 0; go('maxout'); }
+      break;
+    case 'maxout-go': maxOutNow(); break;
     case 'check-update': checkForUpdate({ manual: true }); break;
     case 'apk-update': startApkUpdate(); break;
     case 'update-later': state.settings.updateLaterDay = today(); persist(); closeModal(); break;
