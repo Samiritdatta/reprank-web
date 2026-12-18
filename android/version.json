@@ -13,10 +13,10 @@
     ]
   },
   "web": {
-    "version": 17,
+    "version": 18,
     "minVersionCode": 12,
-    "url": "https://samiritdatta.github.io/reprank-web/android/Thrive360-web-17.zip",
-    "sha256": "9caf45dba043b60748d252072e53c732e41db5e2c8e906e8697d2a7f146159b0"
+    "url": "https://samiritdatta.github.io/reprank-web/android/Thrive360-web-18.zip",
+    "sha256": "a01433ec66bfe147a09a84762fc063f4b6579732860260f40d997d93f9cf425d"
   },
   "download": {
     "versionCode": 15,
